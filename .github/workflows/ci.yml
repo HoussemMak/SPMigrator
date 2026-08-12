@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Analyse et tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version de PowerShell
+        shell: pwsh
+        run: $PSVersionTable | Format-List
+
+      - name: Cache des modules PowerShell
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/powershell/Modules
+            ~/Documents/PowerShell/Modules
+          key: psmodules-${{ runner.os }}-analyzer1.25-pester5
+
+      - name: Installer les dépendances
+        shell: pwsh
+        run: |
+          Set-PSRepository PSGallery -InstallationPolicy Trusted
+          foreach ($m in 'PSScriptAnalyzer', 'Pester') {
+              if (-not (Get-Module $m -ListAvailable)) {
+                  Install-Module $m -Scope CurrentUser -Force -SkipPublisherCheck
+              }
+          }
+
+      # PnP.PowerShell n'est pas requis pour l'analyse ni pour les tests unitaires :
+      # ceux-ci sont volontairement conçus pour ne toucher aucun tenant.
+
+      - name: Analyse statique
+        shell: pwsh
+        run: |
+          $results = Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
+          if ($results) {
+              $results | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+              Write-Host "::error::$($results.Count) diagnostic(s) PSScriptAnalyzer"
+              exit 1
+          }
+          Write-Host 'PSScriptAnalyzer : aucun diagnostic.'
+
+      - name: Validation du manifeste
+        shell: pwsh
+        run: |
+          $manifest = Test-ModuleManifest ./SPMigrator/SPMigrator.psd1 -ErrorAction Stop
+          Write-Host "Manifeste valide : $($manifest.Name) v$($manifest.Version)"
+          $onDisk = (Get-ChildItem ./SPMigrator/Public -Filter *.ps1).BaseName
+          $missing = $onDisk | Where-Object { $_ -notin $manifest.ExportedFunctions.Keys }
+          if ($missing) {
+              Write-Host "::error::Fonctions publiques absentes de FunctionsToExport : $($missing -join ', ')"
+              exit 1
+          }
+
+      - name: Tests Pester
+        shell: pwsh
+        run: |
+          $config = New-PesterConfiguration
+          $config.Run.Path = './Tests'
+          $config.Run.PassThru = $true
+          $config.Output.Verbosity = 'Detailed'
+          $config.TestResult.Enabled = $true
+          $config.TestResult.OutputPath = './testResults.xml'
+          $config.CodeCoverage.Enabled = $true
+          $config.CodeCoverage.Path = './SPMigrator'
+          $config.CodeCoverage.OutputPath = './coverage.xml'
+
+          $result = Invoke-Pester -Configuration $config
+          Write-Host "Couverture : $([math]::Round($result.CodeCoverage.CoveragePercent, 1)) %"
+          if ($result.FailedCount -gt 0) {
+              Write-Host "::error::$($result.FailedCount) test(s) en échec"
+              exit 1
+          }
+
+      - name: Publier les résultats de test
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}
+          path: |
+            testResults.xml
+            coverage.xml
+          if-no-files-found: ignore
+
+  confidentialite:
+    name: Aucune donnée client
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # L'historique complet : une donnée retirée dans un commit récent
+          # reste présente dans les commits antérieurs et dans tout clone.
+          fetch-depth: 0
+
+      - name: Contrôle du contenu suivi
+        shell: pwsh
+        run: ./tools/Test-Confidentiality.ps1
+
+      # Le contrôle de l'historique applique exactement les mêmes règles que le
+      # contrôle du contenu suivi. Aucun nom de client n'est inscrit ici : les
+      # citer pour les rechercher les publierait, et ne protégerait de toute
+      # façon que contre les fuites déjà connues.
+      - name: Contrôle de l'historique
+        shell: pwsh
+        run: ./tools/Test-Confidentiality.ps1 -FromGitHistory
+
+      - name: Vérifier que le crochet pre-commit est disponible
+        shell: pwsh
+        run: |
+          foreach ($f in './tools/Test-Confidentiality.ps1', './tools/Install-GitHooks.ps1') {
+              if (-not (Test-Path $f)) {
+                  Write-Host "::error::$f est absent : la barrière de confidentialité n'est plus installable."
+                  exit 1
+              }
+          }
+          Write-Host 'Outils de confidentialité présents.'

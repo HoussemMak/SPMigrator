@@ -1,0 +1,80 @@
+# ============================================================================
+# Données locales — ne doivent JAMAIS être publiées
+# ============================================================================
+
+# Scripts, documents et CSV spécifiques à un client (tenant, sites, plan de
+# classification réels). Conservés sur disque, exclus du dépôt.
+local/
+
+# Journaux d'exécution : contiennent des noms de dossiers et de fichiers réels
+Logs/
+*.log
+*.ndjson
+
+# Résultats d'exécution
+*_Results_*.csv
+CreationResults_*.csv
+MigrationResults_*.csv
+ReplicationResults_*.csv
+VerificationResults_*.csv
+FailedMigrations_*.csv
+
+# CSV de production. Les exemples anonymisés vivent dans examples/ et sont
+# explicitement réintégrés ci-dessous.
+*.csv
+!examples/*.csv
+!Tests/**/*.csv
+
+# ============================================================================
+# Archives historiques — remplacées par l'historique Git
+# ============================================================================
+Archive-Scripts/
+Archive-ValidationScripts/
+TryandTest/
+
+# ============================================================================
+# Secrets et configuration locale
+# ============================================================================
+.env
+*.env
+!.env.example
+*.pfx
+*.p12
+*.cer
+*.key
+secrets.json
+*.local.json
+*.local.psd1
+
+# ============================================================================
+# Outils et éditeurs
+# ============================================================================
+.vscode/settings.json
+.idea/
+*.suo
+*.user
+
+# ============================================================================
+# PowerShell / build
+# ============================================================================
+output/
+artifacts/
+TestResults/
+coverage.xml
+testResults.xml
+*.nupkg
+
+# ============================================================================
+# Système
+# ============================================================================
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ============================================================================
+# Artefacts d'outillage tiers (plugins de l'environnement de développement)
+# ============================================================================
+receipts/
+review-receipts/
+.claude/
+bash.exe.stackdump

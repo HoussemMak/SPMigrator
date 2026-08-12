@@ -1,0 +1,176 @@
+﻿function New-SPSiteInventory {
+    <#
+    .SYNOPSIS
+        Produit un inventaire d'évaluation avant migration.
+
+    .DESCRIPTION
+        Répond aux questions qu'il faut se poser avant de lancer quoi que ce soit :
+        combien d'éléments, quel volume, quelle profondeur, quel est le chemin le
+        plus long, le plus gros fichier, combien de bibliothèques, y a-t-il des
+        fichiers extraits. C'est l'équivalent du rapport de pré-migration de
+        ShareGate — l'outil précédent n'avait aucun équivalent.
+
+        L'inventaire est aussi la base d'une estimation de durée réaliste et du
+        découpage en vagues.
+
+    .PARAMETER SiteUrl
+        URL du site à inventorier.
+
+    .PARAMETER LibraryName
+        Restreint l'inventaire à une bibliothèque. Sinon, toutes les bibliothèques
+        de documents visibles sont parcourues.
+
+    .PARAMETER ClientId
+        ClientId de l'application Entra ID (obligatoire depuis PnP 2.x).
+
+    .PARAMETER OutputPath
+        Chemin d'export JSON de l'inventaire complet.
+
+    .EXAMPLE
+        New-SPSiteInventory -SiteUrl https://contoso.sharepoint.com/sites/RH -ClientId $id -OutputPath .\inventaire.json
+
+    .OUTPUTS
+        Objet de synthèse avec le détail par bibliothèque.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory, Position = 0)][string]$SiteUrl,
+        [string]$LibraryName,
+        [string]$ClientId = $env:SPM_CLIENT_ID,
+        [string]$Tenant = $env:SPM_TENANT,
+        [string]$Thumbprint = $env:SPM_CERT_THUMBPRINT,
+        [string]$OutputPath,
+        [int]$MaxDepth = 0
+    )
+
+    $started = Get-Date
+
+    $connectSplat = @{ Url = $SiteUrl; ClientId = $ClientId }
+    if ($Thumbprint) {
+        if (-not $Tenant) { throw 'Tenant est obligatoire avec un certificat.' }
+        $connectSplat.Thumbprint = $Thumbprint
+        $connectSplat.Tenant = $Tenant
+    }
+    else {
+        $connectSplat.Interactive = $true
+    }
+    $connection = Connect-SPMSite @connectSplat
+
+    $web = Invoke-SPMWithRetry -Operation 'Get-PnPWeb' -ScriptBlock {
+        Get-PnPWeb -Connection $connection -ErrorAction Stop
+    }
+    $webRoot = $web.ServerRelativeUrl.TrimEnd('/')
+
+    $lists = Invoke-SPMWithRetry -Operation 'Get-PnPList' -ScriptBlock {
+        Get-PnPList -Connection $connection -ErrorAction Stop
+    }
+
+    # 101 = bibliothèque de documents
+    $libraries = @($lists | Where-Object {
+            $_.BaseTemplate -eq 101 -and -not $_.Hidden -and
+            (-not $LibraryName -or $_.Title -eq $LibraryName)
+        })
+
+    Write-SPMLog -Level INFO -Operation 'Inventory' -Message "$($libraries.Count) bibliothèque(s) à inventorier sur $SiteUrl"
+
+    $details = [System.Collections.Generic.List[object]]::new()
+    $totalFiles = 0
+    $totalFolders = 0
+    $totalBytes = 0L
+    $maxDepthSeen = 0
+    $maxUrlLength = 0
+    $longestPath = ''
+    $largestFile = ''
+    $largestBytes = 0L
+
+    foreach ($lib in $libraries) {
+        Write-SPMLog -Level INFO -Operation 'Inventory' -Message "Analyse de '$($lib.Title)' ($($lib.ItemCount) élément(s) déclaré(s))"
+
+        $folderUrl = "$webRoot/$($lib.RootFolder.Name)"
+        $items = @(Get-SPMFolderInventory -FolderUrl $folderUrl -Connection $connection -MaxDepth $MaxDepth)
+
+        $files = @($items | Where-Object { -not $_.IsFolder })
+        $folders = @($items | Where-Object { $_.IsFolder })
+        $bytes = ($files | Measure-Object SizeBytes -Sum).Sum
+        if (-not $bytes) { $bytes = 0 }
+
+        $libMaxDepth = 0
+        if ($items.Count -gt 0) { $libMaxDepth = ($items | Measure-Object Depth -Maximum).Maximum }
+
+        foreach ($i in $items) {
+            $len = [System.Uri]::UnescapeDataString($i.ServerRelativeUrl).Length
+            if ($len -gt $maxUrlLength) { $maxUrlLength = $len; $longestPath = $i.ServerRelativeUrl }
+        }
+        foreach ($f in $files) {
+            if ($f.SizeBytes -gt $largestBytes) { $largestBytes = $f.SizeBytes; $largestFile = $f.ServerRelativeUrl }
+        }
+
+        $totalFiles += $files.Count
+        $totalFolders += $folders.Count
+        $totalBytes += [long]$bytes
+        if ($libMaxDepth -gt $maxDepthSeen) { $maxDepthSeen = $libMaxDepth }
+
+        $details.Add([pscustomobject]@{
+                Library = $lib.Title
+                DeclaredItems = $lib.ItemCount
+                Files = $files.Count
+                Folders = $folders.Count
+                SizeBytes = [long]$bytes
+                SizeGB = [math]::Round($bytes / 1GB, 3)
+                MaxDepth = $libMaxDepth
+                EnableVersion = $lib.EnableVersioning
+                MajorVersions = $lib.MajorVersionLimit
+                ContentTypesOn = $lib.ContentTypesEnabled
+                AboveThreshold = ($files.Count -gt $script:SPMLimits.ListViewThreshold)
+            })
+    }
+
+    $duration = (Get-Date) - $started
+
+    $inventory = [pscustomobject]@{
+        SiteUrl = $SiteUrl
+        SiteTitle = $web.Title
+        GeneratedAt = (Get-Date).ToString('o')
+        DurationSec = [math]::Round($duration.TotalSeconds, 1)
+        Libraries = $libraries.Count
+        TotalFiles = $totalFiles
+        TotalFolders = $totalFolders
+        TotalSizeBytes = $totalBytes
+        TotalSizeGB = [math]::Round($totalBytes / 1GB, 3)
+        MaxDepth = $maxDepthSeen
+        MaxUrlLength = $maxUrlLength
+        LongestPath = $longestPath
+        LargestFile = $largestFile
+        LargestFileGB = [math]::Round($largestBytes / 1GB, 3)
+        UrlRisk = ($maxUrlLength -gt 360)
+        Detail = $details.ToArray()
+    }
+
+    Write-SPMLog -Level SUCCESS -Operation 'Inventory' -Message (
+        "Inventaire terminé : $totalFiles fichier(s), $totalFolders dossier(s), " +
+        "$([math]::Round($totalBytes / 1GB, 2)) Go, profondeur max $maxDepthSeen, URL max $maxUrlLength caractères"
+    ) -Data @{
+        files = $totalFiles
+        folders = $totalFolders
+        bytes = $totalBytes
+        maxDepth = $maxDepthSeen
+        maxUrlLen = $maxUrlLength
+    }
+
+    if ($maxUrlLength -gt 360) {
+        Write-SPMLog -Level WARNING -Operation 'Inventory' -Message (
+            "Chemin le plus long : $maxUrlLength caractères. Tout préfixe de destination plus long " +
+            "que $((400 - $maxUrlLength)) caractères provoquera des échecs."
+        )
+    }
+
+    if ($OutputPath) {
+        $dir = Split-Path -Parent $OutputPath
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $inventory | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $OutputPath -Encoding utf8
+        Write-SPMLog -Level SUCCESS -Operation 'Inventory' -Message "Inventaire exporté : $OutputPath"
+    }
+
+    return $inventory
+}

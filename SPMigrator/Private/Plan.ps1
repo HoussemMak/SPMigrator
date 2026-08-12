@@ -1,0 +1,176 @@
+﻿<#
+    Ponts entre le plan déclaratif et le socle technique.
+#>
+
+function Get-SPMPlanConnection {
+    <#
+    .SYNOPSIS
+        Ouvre (ou réutilise) la connexion décrite par la section auth du plan.
+
+    .DESCRIPTION
+        Le pool de Connect-SPMSite garantit qu'un même site n'est authentifié
+        qu'une fois par exécution, quel que soit le nombre de tâches.
+    #>
+    [CmdletBinding()]
+    [OutputType([object])]
+    param(
+        [Parameter(Mandatory)][pscustomobject]$Plan,
+        [Parameter(Mandatory)][ValidateSet('Source', 'Destination')][string]$Which
+    )
+
+    $url = if ($Which -eq 'Source') { $Plan.Source.Url } else { $Plan.Destination.Url }
+    if (-not $url) {
+        throw "Aucune URL $Which dans le plan (source de type '$($Plan.Source.Type)' ?)."
+    }
+
+    # Une URL de dossier suffit à identifier le site : on remonte au /sites/<nom>
+    $siteUrl = Get-SPMSiteUrlFromResourceUrl -Url $url
+
+    $splat = @{ Url = $siteUrl }
+    switch ($Plan.Auth.Mode) {
+        'interactive' {
+            $splat.Interactive = $true
+            $splat.ClientId = $Plan.Auth.ClientId
+        }
+        'devicelogin' {
+            $splat.DeviceLogin = $true
+            $splat.ClientId = $Plan.Auth.ClientId
+        }
+        'certificate' {
+            $splat.ClientId = $Plan.Auth.ClientId
+            $splat.Tenant = $Plan.Auth.Tenant
+            if ($Plan.Auth.Thumbprint) { $splat.Thumbprint = $Plan.Auth.Thumbprint }
+            else { $splat.CertificatePath = $Plan.Auth.CertificatePath }
+        }
+        'managedidentity' {
+            $splat.ManagedIdentity = $true
+        }
+        default { throw "Mode d'authentification non pris en charge : $($Plan.Auth.Mode)" }
+    }
+
+    Connect-SPMSite @splat
+}
+
+function Get-SPMSiteUrlFromResourceUrl {
+    <#
+    .SYNOPSIS
+        Extrait l'URL du site à partir de l'URL d'une bibliothèque ou d'un dossier.
+
+    .DESCRIPTION
+        Gère les chemins gérés /sites/ et /teams/ ainsi que les sites racine.
+        L'ancien code supposait systématiquement "/sites/<code>", ce qui cassait
+        sur un site racine et sur /teams/.
+
+    .EXAMPLE
+        Get-SPMSiteUrlFromResourceUrl 'https://contoso.sharepoint.com/sites/RH/Documents/2026'
+        # -> https://contoso.sharepoint.com/sites/RH
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Url)
+
+    $uri = [System.Uri]$Url
+    $segments = @($uri.AbsolutePath.Split('/') | Where-Object { $_ })
+
+    foreach ($managedPath in 'sites', 'teams', 'personal') {
+        $index = [array]::IndexOf($segments, $managedPath)
+        if ($index -ge 0 -and $segments.Count -gt ($index + 1)) {
+            return "$($uri.Scheme)://$($uri.Authority)/$managedPath/$($segments[$index + 1])"
+        }
+    }
+
+    # Site racine du tenant
+    return "$($uri.Scheme)://$($uri.Authority)"
+}
+
+function Get-SPMServerRelativePath {
+    <#
+    .SYNOPSIS
+        Retourne le chemin serveur-relatif d'une URL absolue ou relative.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Url)
+
+    if ($Url.StartsWith('/')) { return $Url.TrimEnd('/') }
+    return ([System.Uri]$Url).AbsolutePath.TrimEnd('/')
+}
+
+function Build-SPMWorkUnit {
+    <#
+    .SYNOPSIS
+        Transforme un plan en unités de travail concrètes.
+
+    .DESCRIPTION
+        Sans section 'tasks', le plan décrit une migration racine-à-racine et
+        produit une seule unité récursive — c'est le cas nominal, et le plus
+        efficace : un seul travail de copie côté service pour toute l'arborescence.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([Parameter(Mandatory)][pscustomobject]$Plan)
+
+    $destPath = Get-SPMServerRelativePath -Url $Plan.Destination.Url
+
+    if ($Plan.Tasks.Count -eq 0) {
+        if ($Plan.Source.Type -eq 'fileshare') {
+            $srcPath = (Resolve-Path -LiteralPath $Plan.Source.Path -ErrorAction SilentlyContinue)?.Path
+            if (-not $srcPath) { $srcPath = $Plan.Source.Path }
+
+            $size = 0; $count = 0; $latest = [datetime]::MinValue
+            if (Test-Path -LiteralPath $srcPath) {
+                $measured = Get-ChildItem -LiteralPath $srcPath -Recurse -File -Force -ErrorAction SilentlyContinue
+                $count = @($measured).Count
+                $size = ($measured | Measure-Object Length -Sum).Sum
+                if ($measured) { $latest = ($measured | Measure-Object LastWriteTime -Maximum).Maximum }
+            }
+
+            return , [pscustomobject]@{
+                Kind = 'Folder'
+                Source = $srcPath
+                SourceUrl = $null
+                LocalPath = $srcPath
+                Target = $destPath
+                Signature = Get-SPMTransferSignature -SizeBytes ([long]$size) -LastModified $latest -ItemCount $count
+            }
+        }
+
+        $srcPath = Get-SPMServerRelativePath -Url $Plan.Source.Url
+        return , [pscustomobject]@{
+            Kind = 'Folder'
+            Source = $srcPath
+            SourceUrl = $srcPath
+            LocalPath = $null
+            Target = $destPath
+            Signature = $null   # signature calculée par tâche uniquement
+        }
+    }
+
+    foreach ($task in $Plan.Tasks) {
+        $kind = if ($task.kind) { "$($task.kind)" } else { 'Folder' }
+        $target = if ($task.target) { Get-SPMServerRelativePath -Url $task.target } else { $destPath }
+
+        if ($Plan.Source.Type -eq 'fileshare') {
+            $local = if ($task.path) { $task.path } else { $Plan.Source.Path }
+            [pscustomobject]@{
+                Kind = $kind
+                Source = $local
+                SourceUrl = $null
+                LocalPath = $local
+                Target = $target
+                Signature = $null
+            }
+        }
+        else {
+            $source = Get-SPMServerRelativePath -Url ($task.source ?? $Plan.Source.Url)
+            [pscustomobject]@{
+                Kind = $kind
+                Source = $source
+                SourceUrl = $source
+                LocalPath = $null
+                Target = $target
+                Signature = $null
+            }
+        }
+    }
+}

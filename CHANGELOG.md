@@ -1,0 +1,89 @@
+# Journal des modifications
+
+Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/).
+Versionnement sémantique.
+
+## [0.1.0] — 2026-08-12
+
+Première version publiable. Refonte complète d'un ensemble de scripts internes en un module
+testé, documenté et exécutable sans surveillance.
+
+### Ajouté
+
+- **Module `SPMigrator`** avec manifeste, séparation `Public/` `Private/` et chargeur explicite.
+- **Moteur de transfert serveur-à-serveur** (`Copy-PnPFolder` / `Copy-PnPFile`) : l'historique
+  des versions, les dates et les auteurs sont préservés par le service ; le contenu ne transite
+  plus par le poste d'exécution.
+- **Résilience au throttling** (`Invoke-SPMWithRetry`) : HTTP 429 / 502 / 503 / 504, respect
+  strict de l'en-tête `Retry-After`, backoff exponentiel avec jitter, erreurs définitives
+  (400/401/403/404/409) jamais retentées.
+- **Pool de connexions** (`Connect-SPMSite`) : une authentification par site et par exécution,
+  connexion passée explicitement via `-Connection`.
+- **Validation pré-vol** (`Test-SPMigrationPlan`) : longueur d'URL projetée, caractères interdits,
+  noms réservés, segments trop longs, fichiers vides ou hors limite, extensions bloquées,
+  seuil d'affichage de liste.
+- **Plan déclaratif** (`New-SPMigrationPlan`) en JSON ou YAML, avec substitution `${VARIABLE}`
+  depuis l'environnement — aucun secret dans le fichier versionné.
+- **État persistant NDJSON** : `-Resume` après échec, `-Incremental` fondé sur une signature
+  taille + date de modification (et non sur la seule existence de la cible).
+- **`-WhatIf`** sur toutes les opérations d'écriture.
+- **Authentification non surveillée** : certificat et identité managée, en plus de l'interactif
+  et du device login.
+- **Inventaire d'évaluation** (`New-SPSiteInventory`) : volume, profondeur, chemin le plus long,
+  plus gros fichier, bibliothèques au-delà du seuil.
+- **Permissions** (`Copy-SPMigrationPermission`) : relit les attributions de rôles uniques à la
+  source et les rejoue à destination. Les travaux de copie ne les transportent pas.
+- **Correspondance d'identités** entre tenants, pilotée par un CSV `SourceLogin,TargetLogin`.
+  Normalise les revendications SharePoint (`i:0#.f|membership|...`), gère les exclusions
+  volontaires, et **rapporte systématiquement les identités non résolues** au lieu de les ignorer.
+- **Structure de site** (`Copy-SPSiteStructure`) : colonnes, types de contenu, listes, vues et
+  navigation, via le moteur de provisionnement PnP, à appliquer avant le transfert de contenu.
+- **Rapport** (`Get-SPMigrationReport`) : objet PowerShell et page HTML autonome, calculés depuis
+  l'état structuré.
+- **Journalisation NDJSON** : une ligne = un objet JSON interrogeable.
+- 86 tests Pester, exécutables sans tenant SharePoint.
+- Intégration continue GitHub Actions : PSScriptAnalyzer, tests, validation du manifeste,
+  détection d'identifiants réels.
+
+### Corrigé
+
+- **Perte systématique de `Created` / `Modified` / `Author` / `Editor`.** Ces champs étaient
+  explicitement retirés avant l'écriture : tout fichier migré portait la date du jour et
+  l'identité du compte de migration.
+- **Colonnes personnalisées perdues.** Les métadonnées étaient lues depuis une liste de noms
+  devinée en dur ; le schéma réel de la bibliothèque est désormais interrogé.
+- **Recherche d'élément en O(n).** `Get-PnPListItem | Where-Object` téléchargeait l'intégralité
+  d'une bibliothèque pour retrouver un seul élément, à chaque ligne de CSV. Remplacé par une
+  requête CAML sur `FileLeafRef` / `FileDirRef`.
+- **Repli d'authentification mort.** `Connect-PnPOnline -UseWebLogin` servait de secours alors que
+  ce paramètre a été retiré de PnP.PowerShell 2.x : le `catch` levait une
+  `ParameterBindingException` au lieu de rattraper l'erreur. Remplacé par `-DeviceLogin`.
+- **Chemins codés en dur `/sites/<code>`.** Échouaient sur les sites racine et sur le chemin géré
+  `/teams/`. L'URL serveur-relative du web est désormais lue.
+- **Fonction définie deux fois dans le même fichier.** `Get-DocumentSetContentType` existait en
+  deux versions de signatures différentes ; PowerShell ne retenait que la seconde, la première
+  (une centaine de lignes) était du code mort.
+- **Deux scripts ne compilaient pas.** `SharePointMigration-FINAL.ps1` contenait une référence de
+  variable invalide (`$Var:` interprété comme un espace de noms) ; `SharePointMigration.ps1`
+  avait un bloc `try` sans `catch` et n'a donc jamais pu s'exécuter.
+- **Variables de télémétrie obsolètes.** `PNPPOWERSHELL_TELEMETRY_DISABLED` n'est plus lue par
+  PnP 3.x, qui attend `PNP_DISABLETELEMETRY`.
+- **Temporisation fixe de 2 secondes** après chaque création de Document Set, remplacée par une
+  nouvelle tentative à intervalle croissant.
+- **Confusion entre « ignoré » et « existe déjà »** dans les compteurs de fin d'exécution.
+
+### Modifié
+
+- Configuration par plan déclaratif et paramètres au lieu d'une succession de `Read-Host` :
+  l'exécution planifiée devient possible (`-NonInteractive`).
+- Verbes PowerShell approuvés partout ; suppression du préfixe `PnP` usurpé sur une fonction locale.
+- `exit` remplacé par `throw` dans les scripts (un `exit` termine la session hôte si le script
+  est sourcé).
+- Compteurs de fin d'exécution calculés depuis l'état structuré et non par recherche de
+  sous-chaînes dans le journal.
+
+### Sécurité
+
+- Identifiants, nom de tenant et noms de sites réels retirés de tout le code publiable.
+- `.gitignore` couvrant journaux, états, CSV de production et certificats.
+- Contrôle d'intégration continue échouant sur toute empreinte, tout secret ou tout ClientId réel.

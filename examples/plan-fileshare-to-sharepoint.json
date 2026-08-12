@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "name": "partage-reseau-vers-sharepoint",
+
+  "source": {
+    "type": "fileshare",
+    "path": "\\\\serveur-fichiers\\Direction\\Archives"
+  },
+
+  "destination": {
+    "url": "https://contoso.sharepoint.com/sites/Direction/Documents partages/Archives"
+  },
+
+  "auth": {
+    "mode": "interactive",
+    "clientId": "${SPM_CLIENT_ID}"
+  },
+
+  "options": {
+    "preserveVersions": true,
+    "incremental": false,
+    "recurse": true,
+    "async": true
+  },
+
+  "validation": {
+    "maxUrlLength": 400,
+    "blockedExtensions": [".pst", ".tmp", ".lnk"],
+    "allowEmptyFiles": false
+  }
+}

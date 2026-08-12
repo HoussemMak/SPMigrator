@@ -1,0 +1,191 @@
+﻿function New-SPMigrationPlan {
+    <#
+    .SYNOPSIS
+        Charge et valide un plan de migration déclaratif.
+
+    .DESCRIPTION
+        Remplace la configuration par une série de Read-Host, qui rendait toute
+        exécution non surveillée impossible. Le plan est un fichier JSON (ou YAML
+        si le module powershell-yaml est présent) validé à la lecture.
+
+        Les valeurs de la forme ${NOM_VARIABLE} sont résolues depuis les variables
+        d'environnement : aucun secret n'a à figurer dans le fichier.
+
+    .PARAMETER Path
+        Chemin du fichier de plan (.json, .yaml ou .yml).
+
+    .PARAMETER InputObject
+        Plan déjà matérialisé sous forme de hashtable ou d'objet — utile pour les tests.
+
+    .EXAMPLE
+        $plan = New-SPMigrationPlan -Path .\examples\plan-sharepoint-to-sharepoint.json
+        Test-SPMigrationPlan -Plan $plan
+
+    .OUTPUTS
+        Objet plan normalisé, consommable par Test-SPMigrationPlan et Invoke-SPMigration.
+    #>
+    [CmdletBinding(DefaultParameterSetName = 'Path')]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory, ParameterSetName = 'Path', Position = 0)]
+        [string]$Path,
+
+        [Parameter(Mandatory, ParameterSetName = 'Object')]
+        [object]$InputObject
+    )
+
+    # ---------------------------------------------------------------- lecture
+    if ($PSCmdlet.ParameterSetName -eq 'Path') {
+        if (-not (Test-Path -LiteralPath $Path)) {
+            throw "Plan de migration introuvable : $Path"
+        }
+
+        $raw = Get-Content -LiteralPath $Path -Raw -Encoding utf8
+        $extension = [System.IO.Path]::GetExtension($Path).ToLowerInvariant()
+
+        switch ($extension) {
+            '.json' { $parsed = $raw | ConvertFrom-Json -AsHashtable }
+            { $_ -in '.yaml', '.yml' } {
+                if (-not (Get-Module powershell-yaml -ListAvailable)) {
+                    throw "Le format YAML requiert le module powershell-yaml. " +
+                    "Installez-le (Install-Module powershell-yaml -Scope CurrentUser) " +
+                    "ou fournissez le plan au format JSON."
+                }
+                Import-Module powershell-yaml -ErrorAction Stop
+                $parsed = ConvertFrom-Yaml $raw
+            }
+            default { throw "Extension de plan non prise en charge : '$extension' (attendu .json, .yaml ou .yml)" }
+        }
+    }
+    else {
+        $parsed = if ($InputObject -is [hashtable]) { $InputObject }
+        else { $InputObject | ConvertTo-Json -Depth 12 | ConvertFrom-Json -AsHashtable }
+    }
+
+    if ($null -eq $parsed) { throw 'Plan de migration vide.' }
+
+    # ------------------------------------------- résolution des ${VARIABLES}
+    $parsed = Resolve-SPMPlanVariable -Value $parsed
+
+    # ------------------------------------------------------------ validation
+    # Note : Set-StrictMode -Version Latest fait échouer l'accès à une clé
+    # absente d'une hashtable. Toute lecture passe donc par Get-SPMPlanValue.
+    $problems = [System.Collections.Generic.List[string]]::new()
+
+    $source = Get-SPMPlanValue $parsed 'source'
+    $destination = Get-SPMPlanValue $parsed 'destination'
+    $auth = Get-SPMPlanValue $parsed 'auth'
+
+    if ($null -eq $destination) { $problems.Add("Section 'destination' manquante") }
+    elseif (-not (Get-SPMPlanValue $destination 'url')) { $problems.Add("'destination.url' manquant") }
+
+    $sourceType = 'sharepoint'
+    if ($null -eq $source) {
+        $problems.Add("Section 'source' manquante")
+    }
+    else {
+        $declaredType = Get-SPMPlanValue $source 'type'
+        if ($declaredType) { $sourceType = "$declaredType".ToLowerInvariant() }
+
+        if ($sourceType -notin @('sharepoint', 'fileshare')) {
+            $problems.Add("'source.type' doit valoir 'sharepoint' ou 'fileshare' (reçu : $sourceType)")
+        }
+        if ($sourceType -eq 'sharepoint' -and -not (Get-SPMPlanValue $source 'url')) {
+            $problems.Add("'source.url' est obligatoire pour source.type = sharepoint")
+        }
+        if ($sourceType -eq 'fileshare' -and -not (Get-SPMPlanValue $source 'path')) {
+            $problems.Add("'source.path' est obligatoire pour source.type = fileshare")
+        }
+    }
+
+    $authMode = 'interactive'
+    if ($null -ne $auth) {
+        $declaredMode = Get-SPMPlanValue $auth 'mode'
+        if ($declaredMode) { $authMode = "$declaredMode".ToLowerInvariant() }
+
+        if ($authMode -notin @('interactive', 'devicelogin', 'certificate', 'managedidentity')) {
+            $problems.Add("'auth.mode' invalide : $authMode")
+        }
+        if ($authMode -in @('interactive', 'devicelogin', 'certificate') -and -not (Get-SPMPlanValue $auth 'clientId')) {
+            $problems.Add("'auth.clientId' est obligatoire pour le mode $authMode " +
+                "(l'application PnP multi-tenant par défaut a été retirée en 2024)")
+        }
+        if ($authMode -eq 'certificate') {
+            if (-not (Get-SPMPlanValue $auth 'tenant')) {
+                $problems.Add("'auth.tenant' est obligatoire pour le mode certificate")
+            }
+            if (-not (Get-SPMPlanValue $auth 'thumbprint') -and -not (Get-SPMPlanValue $auth 'certificatePath')) {
+                $problems.Add("'auth.thumbprint' ou 'auth.certificatePath' est obligatoire pour le mode certificate")
+            }
+        }
+    }
+
+    if ($problems.Count -gt 0) {
+        throw "Plan de migration invalide :`n  - " + ($problems -join "`n  - ")
+    }
+
+    # ----------------------------------------------------------- normalisation
+    $options = Merge-SPMPlanSection -Defaults @{
+        preserveVersions = $true
+        preservePermissions = $false
+        incremental = $false
+        overwrite = $false
+        recurse = $true
+        allowSchemaMismatch = $false
+        async = $true
+    } -Provided (Get-SPMPlanValue $parsed 'options')
+
+    $throttle = Merge-SPMPlanSection -Defaults @{
+        maxParallel = 4
+        maxRetries = 6
+        baseDelayMs = 1000
+        maxDelayMs = 120000
+    } -Provided (Get-SPMPlanValue $options 'throttle')
+
+    $validation = Merge-SPMPlanSection -Defaults @{
+        maxUrlLength = 400
+        blockedExtensions = @()
+        failOnCheckedOut = $true
+        allowEmptyFiles = $false
+    } -Provided (Get-SPMPlanValue $parsed 'validation')
+
+    $planName = Get-SPMPlanValue $parsed 'name'
+    if (-not $planName) {
+        $planName = if ($PSCmdlet.ParameterSetName -eq 'Path') {
+            [System.IO.Path]::GetFileNameWithoutExtension($Path)
+        }
+        else { 'plan' }
+    }
+
+    $plan = [pscustomobject]@{
+        Version = (Get-SPMPlanValue $parsed 'version') ?? 1
+        Name = $planName
+        Source = [pscustomobject]@{
+            Type = $sourceType
+            Url = Get-SPMPlanValue $source 'url'
+            Path = Get-SPMPlanValue $source 'path'
+        }
+        Destination = [pscustomobject]@{
+            Url = Get-SPMPlanValue $destination 'url'
+        }
+        Auth = [pscustomobject]@{
+            Mode = $authMode
+            ClientId = Get-SPMPlanValue $auth 'clientId'
+            Tenant = Get-SPMPlanValue $auth 'tenant'
+            Thumbprint = Get-SPMPlanValue $auth 'thumbprint'
+            CertificatePath = Get-SPMPlanValue $auth 'certificatePath'
+        }
+        Options = [pscustomobject]$options
+        Throttle = [pscustomobject]$throttle
+        Validation = [pscustomobject]$validation
+        Tasks = @((Get-SPMPlanValue $parsed 'tasks') ?? @())
+        SourceFile = if ($PSCmdlet.ParameterSetName -eq 'Path') { (Resolve-Path $Path).Path } else { $null }
+    }
+
+    Write-SPMLog -Level SUCCESS -Operation 'Plan' -Message (
+        "Plan '$($plan.Name)' chargé : $($plan.Source.Type) -> $($plan.Destination.Url), " +
+        "$($plan.Tasks.Count) tâche(s), versions=$($plan.Options.preserveVersions), incrémental=$($plan.Options.incremental)"
+    )
+
+    return $plan
+}
