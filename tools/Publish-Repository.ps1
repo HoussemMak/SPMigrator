@@ -55,11 +55,20 @@ $ErrorActionPreference = 'Stop'
 Push-Location $RepositoryRoot
 try {
     # ------------------------------------------------------------- prérequis
-    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+    # Résolution explicite de l'exécutable : selon le PATH, « gh » peut désigner
+    # un script d'enrobage non exécutable dans un pipeline PowerShell.
+    $gh = Get-Command gh -All -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandType -eq 'Application' -and $_.Source -match '\.(exe|cmd|bat)$' } |
+        Select-Object -First 1 -ExpandProperty Source
+
+    if (-not $gh) {
+        $gh = (Get-Command gh -ErrorAction SilentlyContinue).Source
+    }
+    if (-not $gh) {
         throw "Le CLI GitHub (gh) est introuvable. Installez-le : https://cli.github.com"
     }
 
-    $authStatus = gh auth status 2>&1 | Out-String
+    $authStatus = & $gh auth status 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) {
         throw "gh n'est pas authentifié. Exécutez : gh auth login"
     }
@@ -150,12 +159,12 @@ try {
     Write-Host "Publication : $repoUrl ($Visibility)" -ForegroundColor Cyan
 
     $repoExists = $false
-    gh repo view "$owner/$Name" 2>&1 | Out-Null
+    & $gh repo view "$owner/$Name" 2>&1 | Out-Null
     if ($LASTEXITCODE -eq 0) { $repoExists = $true }
 
     if (-not $repoExists) {
         if ($PSCmdlet.ShouldProcess($repoUrl, "Creer le depot GitHub ($Visibility)")) {
-            gh repo create "$owner/$Name" "--$Visibility" --description 'Moteur de migration SharePoint Online en PowerShell, pilote par plan declaratif.' --disable-wiki
+            & $gh repo create "$owner/$Name" "--$Visibility" --description 'Moteur de migration SharePoint Online en PowerShell, pilote par plan declaratif.' --disable-wiki
             if ($LASTEXITCODE -ne 0) { throw "Echec de la creation du depot." }
             Write-Host "  Depot cree." -ForegroundColor Green
         }
