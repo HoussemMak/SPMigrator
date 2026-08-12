@@ -87,6 +87,22 @@ $module = Get-Module SPMigrator
 - Une opération d'écriture sans `-WhatIf`
 - Du code sans test lorsque la logique est testable hors connexion
 
+## Publier
+
+```powershell
+./tools/Publish-Repository.ps1 -Visibility private -WhatIf   # simulation
+./tools/Publish-Repository.ps1 -Visibility private -Tag v0.1.0
+```
+
+Le script déduit le compte GitHub de `gh auth status` — il n'y a donc **aucun placeholder à
+remplacer, donc aucun placeholder oublié**. Rien n'est poussé tant que les quatre contrôles ne
+sont pas verts : confidentialité du contenu, confidentialité de l'historique, analyse statique,
+tests.
+
+Pousser un tag `v*.*.*` déclenche le workflow de publication PSGallery. Celui-ci vérifie en
+plus que `ProjectUri` et `LicenseUri` désignent bien le dépôt courant **et répondent** : un
+placeholder non résolu pointe vers une URL inexistante et bloque la publication.
+
 ## Signaler une anomalie
 
 Précisez : version de PowerShell, version de PnP.PowerShell, résultat de `Test-SPMPrerequisite`,

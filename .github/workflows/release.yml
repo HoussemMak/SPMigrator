@@ -79,13 +79,42 @@ jobs:
       - name: Placeholders de dépôt non résolus
         shell: pwsh
         run: |
-          # Le manifeste part vers PSGallery : ses URL doivent être réelles.
-          $manifestText = Get-Content ./SPMigrator/SPMigrator.psd1 -Raw
-          if ($manifestText -match 'github\.com/OWNER/') {
-              Write-Host "::error::SPMigrator.psd1 contient encore 'OWNER' dans ProjectUri/LicenseUri."
-              exit 1
+          # Le manifeste part vers PSGallery : ses URL doivent être réelles et
+          # accessibles. Plutôt que de lister les placeholders imaginables — on
+          # en oublie toujours un — on vérifie que le propriétaire déclaré est
+          # bien celui du dépôt courant, puis que l'URL répond.
+          $manifest = Get-Content ./SPMigrator/SPMigrator.psd1 -Raw
+          $expectedOwner = ($env:GITHUB_REPOSITORY -split '/')[0]
+
+          foreach ($field in 'ProjectUri', 'LicenseUri') {
+              $match = [regex]::Match($manifest, "$field\s*=\s*'([^']+)'")
+              if (-not $match.Success) {
+                  Write-Host "::error::$field est absent du manifeste."
+                  exit 1
+              }
+
+              $url = $match.Groups[1].Value
+              $owner = [regex]::Match($url, 'github\.com/([^/]+)/').Groups[1].Value
+
+              if (-not $owner) {
+                  Write-Host "::error::$field n'est pas une URL GitHub exploitable : $url"
+                  exit 1
+              }
+              if ($owner -ne $expectedOwner) {
+                  Write-Host "::error::$field pointe vers '$owner' alors que le dépôt appartient à '$expectedOwner' : $url"
+                  Write-Host "::error::Placeholder non remplacé, ou manifeste copié d'un autre dépôt."
+                  exit 1
+              }
+
+              try {
+                  Invoke-WebRequest -Uri $url -Method Head -MaximumRedirection 3 -TimeoutSec 20 | Out-Null
+                  Write-Host "$field : $url  (accessible)"
+              }
+              catch {
+                  Write-Host "::error::$field est inaccessible ($url) : $($_.Exception.Message)"
+                  exit 1
+              }
           }
-          Write-Host 'Aucun placeholder de dépôt.'
 
   publish:
     name: Publier sur PowerShell Gallery

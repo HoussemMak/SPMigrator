@@ -53,8 +53,8 @@ rapports exploitables (NDJSON + HTML).
     PrivateData = @{
         PSData = @{
             Tags = @('SharePoint', 'Migration', 'PnP', 'Microsoft365', 'SharePointOnline', 'ShareGate', 'SPMT')
-            LicenseUri = 'https://github.com/OWNER/SPMigrator/blob/main/LICENSE'
-            ProjectUri = 'https://github.com/OWNER/SPMigrator'
+            LicenseUri = 'https://github.com/HoussemMak/SPMigrator/blob/main/LICENSE'
+            ProjectUri = 'https://github.com/HoussemMak/SPMigrator'
             ReleaseNotes = @'
 0.1.0
 - Moteur de transfert serveur-à-serveur (Copy-PnPFolder / Copy-PnPFile)
@@ -67,3 +67,4 @@ rapports exploitables (NDJSON + HTML).
         }
     }
 }
+
