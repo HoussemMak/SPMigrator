@@ -47,16 +47,11 @@ jobs:
       # PnP.PowerShell n'est pas requis pour l'analyse ni pour les tests unitaires :
       # ceux-ci sont volontairement conçus pour ne toucher aucun tenant.
 
+      # Même script qu'en local et qu'à la publication : le périmètre et la
+      # sévérité ne peuvent pas diverger entre les environnements.
       - name: Analyse statique
         shell: pwsh
-        run: |
-          $results = Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
-          if ($results) {
-              $results | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
-              Write-Host "::error::$($results.Count) diagnostic(s) PSScriptAnalyzer"
-              exit 1
-          }
-          Write-Host 'PSScriptAnalyzer : aucun diagnostic.'
+        run: ./tools/Invoke-Lint.ps1
 
       - name: Validation du manifeste
         shell: pwsh

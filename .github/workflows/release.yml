@@ -40,9 +40,7 @@ jobs:
 
       - name: Analyse statique
         shell: pwsh
-        run: |
-          $r = Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
-          if ($r) { $r | Format-Table | Out-String | Write-Host; exit 1 }
+        run: ./tools/Invoke-Lint.ps1
 
       - name: Tests
         shell: pwsh

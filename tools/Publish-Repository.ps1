@@ -87,15 +87,7 @@ try {
     $checks = @(
         @{ Name = 'Confidentialité (contenu suivi)'; Action = { & "$PSScriptRoot/Test-Confidentiality.ps1" -Path $RepositoryRoot -AsJson | Out-Null } }
         @{ Name = 'Confidentialité (historique Git)'; Action = { & "$PSScriptRoot/Test-Confidentiality.ps1" -Path $RepositoryRoot -FromGitHistory -AsJson | Out-Null } }
-        @{ Name = 'Analyse statique'; Action = {
-                Import-Module PSScriptAnalyzer -ErrorAction Stop
-                $files = git ls-files | Where-Object { $_ -match '\.(ps1|psm1|psd1)$' -and $_ -notlike 'legacy/*' }
-                $issues = foreach ($f in $files) {
-                    Invoke-ScriptAnalyzer -Path $f -Settings "$RepositoryRoot/PSScriptAnalyzerSettings.psd1" -ErrorAction SilentlyContinue
-                }
-                if ($issues) { throw "$($issues.Count) diagnostic(s) : $(($issues | Select-Object -First 3 | ForEach-Object { "$($_.ScriptName):$($_.Line)" }) -join ', ')" }
-            }
-        }
+        @{ Name = 'Analyse statique'; Action = { & "$PSScriptRoot/Invoke-Lint.ps1" -Path $RepositoryRoot -Quiet | Out-Null } }
         @{ Name = 'Tests'; Action = {
                 Import-Module Pester -MinimumVersion 5.0 -ErrorAction Stop
                 $config = New-PesterConfiguration
