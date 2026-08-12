@@ -76,8 +76,8 @@ try {
     Write-Host '───────────────────────────' -ForegroundColor DarkGray
 
     $checks = @(
-        @{ Name = 'Confidentialité (contenu suivi)'; Action = { & "$PSScriptRoot/Test-Confidentiality.ps1" -Path $RepositoryRoot | Out-Null } }
-        @{ Name = 'Confidentialité (historique Git)'; Action = { & "$PSScriptRoot/Test-Confidentiality.ps1" -Path $RepositoryRoot -FromGitHistory | Out-Null } }
+        @{ Name = 'Confidentialité (contenu suivi)'; Action = { & "$PSScriptRoot/Test-Confidentiality.ps1" -Path $RepositoryRoot -AsJson | Out-Null } }
+        @{ Name = 'Confidentialité (historique Git)'; Action = { & "$PSScriptRoot/Test-Confidentiality.ps1" -Path $RepositoryRoot -FromGitHistory -AsJson | Out-Null } }
         @{ Name = 'Analyse statique'; Action = {
                 Import-Module PSScriptAnalyzer -ErrorAction Stop
                 $files = git ls-files | Where-Object { $_ -match '\.(ps1|psm1|psd1)$' -and $_ -notlike 'legacy/*' }
@@ -102,8 +102,17 @@ try {
     foreach ($check in $checks) {
         Write-Host ("  {0,-36}" -f $check.Name) -NoNewline
         try {
-            & $check.Action
+            # -WhatIf ne doit JAMAIS simuler une vérification : un contrôle
+            # simulé ne contrôle rien et rendrait la simulation trompeuse.
+            # Seules les actions de publication sont concernées par -WhatIf.
+            $output = & {
+                $WhatIfPreference = $false
+                & $check.Action
+            } 2>&1
             Write-Host 'OK' -ForegroundColor Green
+            if ($VerbosePreference -eq 'Continue' -and $output) {
+                $output | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+            }
         }
         catch {
             Write-Host 'ECHEC' -ForegroundColor Red
