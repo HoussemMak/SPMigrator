@@ -189,7 +189,25 @@ function Get-SPMFolderInventory {
         [int]$CurrentDepth = 0
     )
 
-    $splat = @{ FolderSiteRelativeUrl = $FolderUrl; ErrorAction = 'Stop' }
+    # -FolderSiteRelativeUrl attend un chemin relatif AU SITE (« Documents/2026 »),
+    # pas au serveur (« /sites/X/Documents/2026 »). Passer la seconde forme ne
+    # leve aucune erreur : la cmdlet retourne simplement zero element, ce qui
+    # se lit comme « dossier vide » et fait echouer la migration en silence.
+    $siteRelative = $FolderUrl
+    if ($siteRelative.StartsWith('/')) {
+        $webSplat = @{ ErrorAction = 'Stop' }
+        if ($Connection) { $webSplat.Connection = $Connection }
+        $webRoot = (Invoke-SPMWithRetry -Operation 'Get-PnPWeb/inventory' -ScriptBlock {
+                Get-PnPWeb @webSplat
+            }).ServerRelativeUrl.TrimEnd('/')
+
+        if ($webRoot -and $siteRelative.StartsWith($webRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            $siteRelative = $siteRelative.Substring($webRoot.Length)
+        }
+        $siteRelative = $siteRelative.TrimStart('/')
+    }
+
+    $splat = @{ FolderSiteRelativeUrl = $siteRelative; ErrorAction = 'Stop' }
     if ($Connection) { $splat.Connection = $Connection }
 
     $items = Invoke-SPMWithRetry -Operation 'Get-PnPFolderItem' -PassThruErrors -ScriptBlock {
