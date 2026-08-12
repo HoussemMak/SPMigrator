@@ -70,6 +70,8 @@ jobs:
         run: |
           $config = New-PesterConfiguration
           $config.Run.Path = './Tests'
+          # Tests/Integration exige un vrai tenant : hors perimetre de la CI.
+          $config.Run.ExcludePath = './Tests/Integration'
           $config.Run.PassThru = $true
           $config.Output.Verbosity = 'Detailed'
           $config.TestResult.Enabled = $true

@@ -49,6 +49,7 @@ jobs:
         run: |
           $c = New-PesterConfiguration
           $c.Run.Path = './Tests'
+          $c.Run.ExcludePath = './Tests/Integration'
           $c.Run.PassThru = $true
           $c.Output.Verbosity = 'Normal'
           $result = Invoke-Pester -Configuration $c

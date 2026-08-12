@@ -67,7 +67,18 @@ try {
                 Write-Warning "Mise en forme impossible : $($file.Name) — $($_.Exception.Message)"
                 continue
             }
-            if (-not $result -or $result -eq $source) { continue }
+            if (-not $result -or $result -eq $source) {
+                # Deja bien formate : on reecrit tout de meme pour garantir le
+                # BOM. Sans cela, un fichier correctement formate mais encode
+                # sans BOM echoue a l analyse, et -Fix ne le corrige jamais.
+                $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
+                $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+                if (-not $hasBom) {
+                    [System.IO.File]::WriteAllText($file.FullName, $source, (New-Object System.Text.UTF8Encoding($true)))
+                    $formatted++
+                }
+                continue
+            }
 
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseInput($result, [ref]$null, [ref]$errors) | Out-Null

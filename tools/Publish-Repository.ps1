@@ -93,6 +93,7 @@ try {
                 Import-Module Pester -MinimumVersion 5.0 -ErrorAction Stop
                 $config = New-PesterConfiguration
                 $config.Run.Path = "$RepositoryRoot/Tests"
+                $config.Run.ExcludePath = "$RepositoryRoot/Tests/Integration"
                 $config.Run.PassThru = $true
                 $config.Output.Verbosity = 'None'
                 $result = Invoke-Pester -Configuration $config
