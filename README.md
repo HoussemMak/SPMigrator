@@ -1,4 +1,4 @@
-# SPMigrator
+﻿# SPMigrator
 
 Moteur de migration SharePoint Online en PowerShell, piloté par un plan déclaratif.
 
@@ -36,7 +36,7 @@ SPMigrator prend le problème autrement :
 # Prérequis : PowerShell 7.4.6+ et PnP.PowerShell 3.x
 Install-Module PnP.PowerShell -Scope CurrentUser
 
-git clone https://github.com/OWNER/SPMigrator.git
+git clone https://github.com/HoussemMak/SPMigrator.git
 Import-Module ./SPMigrator/SPMigrator/SPMigrator.psd1
 ```
 
@@ -52,8 +52,17 @@ Depuis septembre 2024, PnP.PowerShell n'embarque plus d'application multi-tenant
 **vous devez enregistrer la vôtre**. Une seule commande suffit :
 
 ```powershell
-Register-PnPEntraIDApp -ApplicationName "SPMigrator" -Tenant contoso.onmicrosoft.com -Interactive
+Register-PnPEntraIDAppForInteractiveLogin `
+    -ApplicationName "SPMigrator" `
+    -Tenant contoso.onmicrosoft.com `
+    -SharePointDelegatePermissions AllSites.FullControl, TermStore.Read.All
 ```
+
+> L'inscription interactive passe par une cmdlet **distincte**, pas par un commutateur :
+> `Register-PnPEntraIDApp` crée une application *application seule* avec certificat, tandis que
+> `Register-PnPEntraIDAppForInteractiveLogin` crée une application à permissions **déléguées**.
+> Les permissions déléguées n'excèdent jamais les droits de la personne connectée : l'application
+> ne peut pas faire plus que vous.
 
 Notez le `ClientId` retourné, puis exposez-le à l'outil :
 

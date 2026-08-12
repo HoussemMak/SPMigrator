@@ -1,4 +1,4 @@
-# Scénario de test d'intégration
+﻿# Scénario de test d'intégration
 
 Ces scripts s'exécutent **contre un vrai tenant SharePoint**. Contrairement aux tests
 unitaires de `Tests/`, ils écrivent réellement — c'est le but : vérifier ce qu'aucun test
@@ -29,7 +29,10 @@ pendant une migration de production.
 
 ```powershell
 # 1. Application Entra ID (une fois par tenant)
-Register-PnPEntraIDApp -ApplicationName "SPMigrator" -Tenant <votre-tenant>.onmicrosoft.com -Interactive
+Register-PnPEntraIDAppForInteractiveLogin `
+    -ApplicationName "SPMigrator" `
+    -Tenant <votre-tenant>.onmicrosoft.com `
+    -SharePointDelegatePermissions AllSites.FullControl, TermStore.Read.All
 
 # 2. Variables d'environnement
 $env:SPM_CLIENT_ID = '<client-id-retourne>'
