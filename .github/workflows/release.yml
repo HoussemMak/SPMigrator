@@ -31,6 +31,8 @@ jobs:
                   Install-Module $m -Scope CurrentUser -Force -SkipPublisherCheck
               }
           }
+          # Requis pour importer le module par son manifeste (RequiredModules).
+          Install-Module PnP.PowerShell -MinimumVersion 2.12.0 -Scope CurrentUser -Force -AllowClobber
 
       # Une publication est irréversible : PSGallery n'autorise pas de republier
       # une version déjà parue. Tout est donc vérifié avant, pas après.
