@@ -88,6 +88,7 @@ try {
         @{ Name = 'Confidentialité (contenu suivi)'; Action = { & "$PSScriptRoot/Test-Confidentiality.ps1" -Path $RepositoryRoot -AsJson | Out-Null } }
         @{ Name = 'Confidentialité (historique Git)'; Action = { & "$PSScriptRoot/Test-Confidentiality.ps1" -Path $RepositoryRoot -FromGitHistory -AsJson | Out-Null } }
         @{ Name = 'Analyse statique'; Action = { & "$PSScriptRoot/Invoke-Lint.ps1" -Path $RepositoryRoot -Quiet | Out-Null } }
+        @{ Name = 'Manifeste'; Action = { & "$PSScriptRoot/Test-Manifest.ps1" -Path $RepositoryRoot -ExpectedOwner $owner -Quiet | Out-Null } }
         @{ Name = 'Tests'; Action = {
                 Import-Module Pester -MinimumVersion 5.0 -ErrorAction Stop
                 $config = New-PesterConfiguration

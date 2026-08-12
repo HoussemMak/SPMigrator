@@ -53,17 +53,11 @@ jobs:
         shell: pwsh
         run: ./tools/Invoke-Lint.ps1
 
+      # Test-ModuleManifest exigerait que RequiredModules (PnP.PowerShell, plus
+      # de 100 Mo) soit installe. La validation structurelle n'en a pas besoin.
       - name: Validation du manifeste
         shell: pwsh
-        run: |
-          $manifest = Test-ModuleManifest ./SPMigrator/SPMigrator.psd1 -ErrorAction Stop
-          Write-Host "Manifeste valide : $($manifest.Name) v$($manifest.Version)"
-          $onDisk = (Get-ChildItem ./SPMigrator/Public -Filter *.ps1).BaseName
-          $missing = $onDisk | Where-Object { $_ -notin $manifest.ExportedFunctions.Keys }
-          if ($missing) {
-              Write-Host "::error::Fonctions publiques absentes de FunctionsToExport : $($missing -join ', ')"
-              exit 1
-          }
+        run: ./tools/Test-Manifest.ps1 -ExpectedOwner ($env:GITHUB_REPOSITORY -split '/')[0]
 
       - name: Tests Pester
         shell: pwsh
