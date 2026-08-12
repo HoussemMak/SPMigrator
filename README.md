@@ -227,25 +227,6 @@ Deux fichiers, deux rôles distincts :
 
 ---
 
-## Outils complémentaires
-
-Le dépôt contient aussi des scripts autonomes hérités, modernisés pour s'appuyer sur le même socle :
-
-| Script | Rôle |
-|---|---|
-| `SharePoint-CreateFolders-FromCSV-V2.ps1` | Crée dossiers et Document Sets depuis un CSV, avec métadonnées typées (taxonomie, date, texte, nombre, choix, booléen) |
-| `SharePoint-FolderStructureReplicator.ps1` | Réplique une arborescence sans copier les fichiers |
-| `Diagnostic-SharePointEnvironment.ps1` | Diagnostic de tenant |
-| `Explore-TermStore.ps1`, `List-AllTerms.ps1` | Exploration du magasin de termes |
-
-Exemple :
-
-```powershell
-./SharePoint-CreateFolders-FromCSV-V2.ps1 -CsvPath ./examples/example-FolderCreation.csv -NonInteractive -WhatIf
-```
-
----
-
 ## Limites connues
 
 - **L'API sous-jacente est celle des travaux de copie serveur-side (`CreateCopyJobs`)**, pas l'API
@@ -261,6 +242,13 @@ Exemple :
   schéma, pas le contenu éditorial).
 - La **parallélisation** repose sur l'asynchronisme des travaux côté service (`-NoWait`) ; il n'y a
   pas encore d'ordonnanceur multi-tâches côté client.
+- **La couche de transfert n'a pas encore été validée contre un tenant réel.** Les tests couvrent le
+  plan, la résilience, l'identité et la validation ; ils ne couvrent pas `CreateCopyJobs`, qui exige
+  un tenant. Tant que cette preuve manque, considérez le moteur comme non éprouvé en production.
+- **Il n'existe aucun repli si le travail de copie échoue.** `Invoke-SPMigration` délègue tout à
+  `Invoke-SPMCopyJob` ; un refus ou une erreur de l'API fait échouer l'unité, sans téléchargement /
+  téléversement de secours. Un tel repli transfère le contenu mais **perd l'historique des
+  versions** — c'est un arbitrage à poser explicitement, pas un défaut à masquer.
 
 ---
 

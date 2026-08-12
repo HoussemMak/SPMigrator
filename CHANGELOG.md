@@ -3,6 +3,27 @@
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/).
 Versionnement sémantique.
 
+## [Non publié]
+
+### Supprimé
+
+- **Chaîne V1 « Folder Creator »** : `SharePoint-CreateFolders-FromCSV-V2.ps1`, `SPM.Common.psm1`,
+  les utilitaires d'exploration (`Explore-TermStore`, `List-AllTerms`, `List-ContentTypes`,
+  `List-LibraryFields`, `Get-LibraryContentTypes`, `Get-LibraryMetadataFields`),
+  `Diagnostic-SharePointEnvironment.ps1` et `Validate-ClassificationCodes.ps1`. Le module
+  `SPMigrator` couvre leur socle ; les conserver entretenait deux générations en parallèle.
+- **`legacy/`** (12 fichiers) et son régime dérogatoire de lint. L'historique git les conserve.
+- **Dix guides markdown de la génération V1** dont le contenu était redondant avec le README
+  ou attaché à des scripts supprimés. L'enregistrement de l'application Entra ID, seule partie
+  encore nécessaire, était déjà documentée dans le README.
+
+### Modifié
+
+- `tools/Invoke-Lint.ps1` : périmètre unique, exigence unique. La tolérance de style pour
+  `legacy/` disparaît avec le dossier.
+- `README.md` : section « Outils complémentaires » retirée ; deux limites ajoutées, la couche de
+  transfert n'ayant jamais été validée contre un tenant réel et n'offrant aucun repli.
+
 ## [0.1.0] — 2026-08-12
 
 Première version publiable. Refonte complète d'un ensemble de scripts internes en un module

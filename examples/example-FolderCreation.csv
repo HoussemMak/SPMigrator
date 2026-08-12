@@ -1,8 +1,0 @@
-SiteURL,LibraryName,FolderName,FolderType,ParentPath,ContentTypeName,MetadataType,MetadataFieldName,MetadataValue
-https://contoso.sharepoint.com/sites/Demo,Documents partages,Innovation,DOCSET,General,Dossier Projet,Classification,Classification_x0020_Code,6300-Innovation
-https://contoso.sharepoint.com/sites/Demo,Documents partages,Conseil d'administration,DOCSET,General,Dossier Projet,Classification,Classification_x0020_Code,1110-Constitution et historique
-https://contoso.sharepoint.com/sites/Demo,Documents partages,Multi-classement,DOCSET,General,Dossier Projet,Classification,Classification_x0020_Codes,1110-Constitution et historique;6300-Innovation
-https://contoso.sharepoint.com/sites/Demo,Documents partages,Archives 2025,DOSSIERNORMAL,,,None,,
-https://contoso.sharepoint.com/sites/Demo,Documents partages,Budget 2026,DOCSET,Finance,Dossier Financier,Date,Date_x0020_Echeance,2026-12-31
-https://contoso.sharepoint.com/sites/Demo,Documents partages,Contrat cadre,DOCSET,Finance,Dossier Financier,Text,Reference_x0020_Interne,CTR-2026-0042
-https://contoso.sharepoint.com/sites/Demo,Documents partages,Dossier confidentiel,DOCSET,Direction,Dossier Projet,YesNo,Est_x0020_Confidentiel,Yes

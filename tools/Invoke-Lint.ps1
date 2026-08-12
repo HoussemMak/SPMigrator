@@ -8,13 +8,11 @@
     publication et l'intégration continue appellent tous ce script : une règle
     ne peut donc pas être appliquée d'un côté et pas de l'autre.
 
-    Deux périmètres, deux exigences :
+    Un seul périmètre, une seule exigence : module, tests et outils, zéro
+    diagnostic — Error ET Warning, règles de mise en forme comprises.
 
-      * périmètre actif  — module, scripts, tests, outils : zéro diagnostic
-        (Error ET Warning), règles de mise en forme comprises.
-      * legacy/          — générations historiques conservées telles quelles :
-        aucune erreur tolérée, mais le style n'est pas imposé. Les reformater
-        n'apporterait rien et rendrait leur historique illisible.
+    Le régime dérogatoire qui tolérait le style de legacy/ a disparu avec le
+    dossier : tout ce qui reste suivi est du code actif, tenu au même standard.
 
 .PARAMETER Path
     Racine du dépôt. Par défaut, le dossier parent de ce script.
@@ -29,7 +27,7 @@
     ./tools/Invoke-Lint.ps1 -Fix
 
 .OUTPUTS
-    Objet { Ok, Active, Legacy }. Code de sortie 1 si un diagnostic subsiste.
+    Objet { Ok, Files, Issues }. Code de sortie 1 si un diagnostic subsiste.
 #>
 [CmdletBinding()]
 param(
@@ -48,17 +46,13 @@ try {
     $settings = Join-Path $Path 'PSScriptAnalyzerSettings.psd1'
     $excluded = '[\\/](Archive-Scripts|Archive-ValidationScripts|TryandTest|local|\.git)[\\/]'
 
-    $all = Get-ChildItem -Path $Path -Recurse -Include '*.ps1', '*.psm1', '*.psd1' -File |
-        Where-Object { $_.FullName -notmatch $excluded }
-
-    $legacyPattern = '[\\/]legacy[\\/]'
-    $active = @($all | Where-Object { $_.FullName -notmatch $legacyPattern })
-    $legacy = @($all | Where-Object { $_.FullName -match $legacyPattern })
+    $files = @(Get-ChildItem -Path $Path -Recurse -Include '*.ps1', '*.psm1', '*.psd1' -File |
+            Where-Object { $_.FullName -notmatch $excluded })
 
     # ------------------------------------------------------- mise en forme
     if ($Fix) {
         $formatted = 0
-        foreach ($file in $active) {
+        foreach ($file in $files) {
             $source = [System.IO.File]::ReadAllText($file.FullName)
             try {
                 $result = Invoke-Formatter -ScriptDefinition $source -Settings $settings
@@ -95,40 +89,24 @@ try {
     }
 
     # ----------------------------------------------------------- analyse
-    $activeIssues = foreach ($file in $active) {
-        Invoke-ScriptAnalyzer -Path $file.FullName -Settings $settings -ErrorAction SilentlyContinue
-    }
-    $legacyIssues = foreach ($file in $legacy) {
-        Invoke-ScriptAnalyzer -Path $file.FullName -Severity Error -ErrorAction SilentlyContinue
-    }
-
-    $activeIssues = @($activeIssues)
-    $legacyIssues = @($legacyIssues)
+    $issues = @(foreach ($file in $files) {
+            Invoke-ScriptAnalyzer -Path $file.FullName -Settings $settings -ErrorAction SilentlyContinue
+        })
 
     $result = [pscustomobject]@{
-        Ok           = ($activeIssues.Count -eq 0 -and $legacyIssues.Count -eq 0)
-        ActiveFiles  = $active.Count
-        LegacyFiles  = $legacy.Count
-        ActiveIssues = $activeIssues
-        LegacyIssues = $legacyIssues
+        Ok     = ($issues.Count -eq 0)
+        Files  = $files.Count
+        Issues = $issues
     }
 
     if (-not $Quiet) {
         if ($result.Ok) {
-            Write-Host "Analyse statique : $($active.Count) fichier(s) actif(s) sans diagnostic, $($legacy.Count) fichier(s) legacy sans erreur." -ForegroundColor Green
+            Write-Host "Analyse statique : $($files.Count) fichier(s) sans diagnostic." -ForegroundColor Green
         }
         else {
-            if ($activeIssues.Count) {
-                Write-Host "Perimetre actif : $($activeIssues.Count) diagnostic(s)" -ForegroundColor Red
-                $activeIssues | Select-Object -First 40 | ForEach-Object {
-                    Write-Host "  $($_.ScriptName):$($_.Line) [$($_.RuleName)] $($_.Message)"
-                }
-            }
-            if ($legacyIssues.Count) {
-                Write-Host "legacy/ : $($legacyIssues.Count) ERREUR(S)" -ForegroundColor Red
-                $legacyIssues | Select-Object -First 20 | ForEach-Object {
-                    Write-Host "  $($_.ScriptName):$($_.Line) [$($_.RuleName)] $($_.Message)"
-                }
+            Write-Host "$($issues.Count) diagnostic(s)" -ForegroundColor Red
+            $issues | Select-Object -First 40 | ForEach-Object {
+                Write-Host "  $($_.ScriptName):$($_.Line) [$($_.RuleName)] $($_.Message)"
             }
         }
     }
