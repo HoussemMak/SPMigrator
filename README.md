@@ -97,7 +97,14 @@ qu'une correction du moteur profite au menu sans qu'il change.
                  10  Rejouer les permissions
                  11  Exécuter le lot CSV
    APRÈS         12  Rapport de migration
+   SITE ENTIER   13  Migrer un site — SIMULATION
+                 14  Migrer un site — RÉEL (schéma + toutes les bibliothèques)
 ```
+
+Les entrées **13 et 14** répondent à la limite « un plan = une bibliothèque » : elles énumèrent les
+bibliothèques de la source, posent le schéma à destination, puis enchaînent un plan par
+bibliothèque. Le titre d'une bibliothèque n'étant pas son URL — « Admin » peut vivre à
+`/Documents partages` — la source est dérivée de l'URL réelle et la destination du titre.
 
 Trois règles de sûreté sont câblées dans le menu :
 

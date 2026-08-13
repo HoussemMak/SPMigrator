@@ -51,6 +51,11 @@ $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'SPMigrator/SPMigrator.psd1') -Force
 
+# Certaines briques du moteur sont internes — énumération des bibliothèques,
+# segment d'URL. On les appelle dans la portée du module plutôt que de les
+# réimplémenter ici : une seule définition, un seul endroit à corriger.
+$script:Mod = Get-Module SPMigrator
+
 # ---------------------------------------------------------------------------
 # Les identifiants reçus en paramètre doivent atteindre le plan.
 #
@@ -499,6 +504,127 @@ function Invoke-Migrate {
     if ($r) { $r | Format-List | Out-String -Width 110 | Write-Host }
 }
 
+function Invoke-MigrateSite {
+    <#
+        Migre TOUT un site : une bibliothèque après l'autre.
+
+        Un plan décrit une source et une destination — il ne connaît pas la
+        notion de site. Migrer un site entier revient donc à enchaîner un plan
+        par bibliothèque, ce que personne ne devrait avoir à écrire à la main.
+
+        Le TITRE d'une bibliothèque n'est pas son URL : « Admin » peut vivre à
+        /Documents partages. La source se dérive donc de l'URL réelle, la
+        destination du titre — puisque c'est ainsi que Copy-SPSiteSchema l'a créée.
+    #>
+    param([switch]$Simulation)
+
+    Write-Title $(if ($Simulation) { 'Migrer un SITE entier — SIMULATION' } else { 'Migrer un SITE entier' })
+
+    $srcSite = (Read-Text -Prompt 'Site source').TrimEnd('/')
+    if (-not $srcSite) { return }
+    $dstSite = (Read-Text -Prompt 'Site destination').TrimEnd('/')
+    if (-not $dstSite) { return }
+
+    $srcConn = Connect-SPMSite -Url $srcSite -ClientId $ClientId -Interactive
+    $srcRoot = (Invoke-SPMWithRetry -Operation 'web/src' -ScriptBlock {
+            Get-PnPWeb -Connection $srcConn
+        }).ServerRelativeUrl.TrimEnd('/')
+
+    $libs = @(& $script:Mod { param($c) Get-SPMSourceLibrary -Connection $c } $srcConn)
+    if (-not $libs.Count) {
+        Write-Host '  Aucune bibliotheque exploitable a la source.' -ForegroundColor $script:Palette.Attention
+        return
+    }
+
+    $lots = foreach ($lib in $libs) {
+        $segment = & $script:Mod { param($l, $r) Get-SPMLibraryUrlSegment -Library $l -WebRoot $r } $lib $srcRoot
+        [pscustomobject]@{
+            Bibliotheque = $lib.Title
+            Elements = $lib.ItemCount
+            Source = "$srcSite/$($segment ?? $lib.Title)"
+            Destination = "$dstSite/$($lib.Title)"
+        }
+    }
+
+    Write-Host ''
+    $lots | Format-Table Bibliotheque, Elements, Source, Destination -AutoSize |
+        Out-String -Width 160 | Write-Host
+
+    if (-not $Simulation) {
+        Write-Host '  Le schema doit exister a destination. Sans colonnes, la metadonnee' -ForegroundColor $script:Palette.Discret
+        Write-Host '  n a nulle part ou atterrir.' -ForegroundColor $script:Palette.Discret
+        if (Read-Flag -Prompt 'Poser le schema d abord (Copy-SPSiteSchema)' -Default $true) {
+            $schemaSplat = @{ SourceSiteUrl = $srcSite; TargetSiteUrl = $dstSite }
+            if ($ClientId) { $schemaSplat.ClientId = $ClientId }
+            $s = Copy-SPSiteSchema @schemaSplat -Confirm:$false
+            Write-Host "  Schema : $($s.Created) creee(s), $($s.FieldsAdded) colonne(s)." -ForegroundColor $script:Palette.Ok
+        }
+
+        Write-Host ''
+        Write-Host "  $($lots.Count) bibliotheque(s) vont etre migrees REELLEMENT." -ForegroundColor $script:Palette.Attention
+        if (-not (Read-Flag -Prompt 'Confirmer')) {
+            Write-Host '  Annule.' -ForegroundColor $script:Palette.Discret
+            return
+        }
+    }
+
+    $bilan = foreach ($lot in $lots) {
+        Write-Host ''
+        Write-Host "  ── $($lot.Bibliotheque)" -ForegroundColor $script:Palette.Titre
+
+        $ligne = [pscustomobject]@{
+            Bibliotheque = $lot.Bibliotheque; Reussies = 0; Ignorees = 0
+            Echecs = 0; Metadonnee = '-'; Etat = '-'
+        }
+
+        try {
+            $p = New-SPMigrationPlan -InputObject @{
+                name = ($lot.Bibliotheque -replace '[^\w\-]', '_')
+                source = @{ type = 'sharepoint'; url = $lot.Source }
+                destination = @{ url = $lot.Destination }
+                auth = @{ mode = 'interactive'; clientId = $ClientId }
+            }
+
+            $etat = Join-Path $script:LogDir "$($p.Name).state.ndjson"
+            $r = if ($Simulation) {
+                Invoke-SPMigration -Plan $p -StatePath $etat -SkipPreflight -WhatIf
+            }
+            else {
+                Invoke-SPMigration -Plan $p -StatePath $etat -SkipPreflight -Confirm:$false
+            }
+
+            $ligne.Reussies = $r.Succeeded
+            $ligne.Ignorees = $r.Skipped
+            $ligne.Echecs = $r.Failed
+            $ligne.Metadonnee = "$($r.MetadataApplied) ok / $($r.MetadataFailed) en reserve"
+            $ligne.Etat = if ($r.Failed) { 'ECHECS' } elseif ($Simulation) { 'simule' } else { 'OK' }
+        }
+        catch {
+            $ligne.Etat = "ECHEC : $(($_.Exception.Message -split [char]10)[0])"
+            Write-Host "    $($ligne.Etat)" -ForegroundColor $script:Palette.Erreur
+        }
+
+        $ligne
+    }
+
+    Write-Host ''
+    Write-Rule $script:Palette.Titre
+    $bilan | Format-Table -AutoSize | Out-String -Width 130 | Write-Host
+
+    $totalEchecs = ($bilan | Measure-Object Echecs -Sum).Sum
+    $meta = @($bilan | Where-Object { $_.Metadonnee -notmatch '/ 0 en reserve' -and $_.Metadonnee -ne '-' })
+
+    if ($totalEchecs) {
+        Write-Host "  $totalEchecs unite(s) en echec — relancez, les elements deja presents seront ignores." `
+            -ForegroundColor $script:Palette.Erreur
+    }
+    if ($meta.Count) {
+        Write-Host '  Des champs de metadonnee n ont pas ete appliques : voir le journal de session.' `
+            -ForegroundColor $script:Palette.Attention
+    }
+    Write-Host "  Journal : $($script:SessionLog)" -ForegroundColor $script:Palette.Discret
+}
+
 function Invoke-CopyPermissions {
     Write-Title 'Rejouer les permissions uniques'
     Write-Host '  Les travaux de copie ne transportent pas les permissions :' -ForegroundColor $script:Palette.Discret
@@ -683,6 +809,10 @@ function Show-Menu {
     Write-Host '   APRES' -ForegroundColor $script:Palette.Titre
     Write-Host '    12  Rapport de migration'
     Write-Host ''
+    Write-Host '   SITE ENTIER  — un plan par bibliotheque, enchaines' -ForegroundColor $script:Palette.Titre
+    Write-Host '    13  Migrer un site — SIMULATION' -ForegroundColor $script:Palette.Ok
+    Write-Host '    14  Migrer un site — REEL (schema + toutes les bibliotheques)' -ForegroundColor $script:Palette.Attention
+    Write-Host ''
     Write-Host '     0  Quitter'
     Write-Host ''
 }
@@ -719,6 +849,8 @@ while ($continuer) {
         '10' { Invoke-Safely 'Permissions' { Invoke-CopyPermissions } }
         '11' { Invoke-Safely 'Lot CSV' { Invoke-RunBatch } }
         '12' { Invoke-Safely 'Rapport' { Invoke-Report } }
+        '13' { Invoke-Safely 'Simulation de site' { Invoke-MigrateSite -Simulation } }
+        '14' { Invoke-Safely 'Migration de site' { Invoke-MigrateSite } }
         '0' { $continuer = $false }
         default {
             Write-Host ''

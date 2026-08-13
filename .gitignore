@@ -78,3 +78,8 @@ receipts/
 review-receipts/
 .claude/
 bash.exe.stackdump
+
+# Outils et plugins d agents : sortie de travail, hors projet
+.agents/
+_bmad/
+_bmad-output/
