@@ -63,6 +63,12 @@ $mod = Get-Module SPMigrator
 
 $controles = [System.Collections.Generic.List[object]]::new()
 
+# La sonde n'a de sens que si la bibliothèque de destination existe. Créer un
+# dossier sous un chemin qui n'appartient à aucune liste donne « Accès refusé »,
+# qu'on lit alors comme un bridage de l'API de copie. Ce faux signal a coûté
+# assez cher à ce projet pour qu'on l'empêche.
+$script:DestinationPrete = $true
+
 function Add-Result {
     param(
         [string]$Etape, [string]$Nom,
@@ -187,6 +193,7 @@ try {
         else { "chemin cherche : $dstPath — aucune bibliotheque lisible a destination" }
 
         Add-Result '5' 'Bibliotheque de destination' 'ECHEC' $detail
+        $script:DestinationPrete = $false
     }
     else {
         $lib = Invoke-SPMWithRetry -Operation 'list/dst' -ScriptBlock {
@@ -247,6 +254,10 @@ catch {
 # --- 8. Sonde de copie (SEUL contrôle qui écrit) ----------------------------
 if (-not $ProbeCopy) {
     Add-Result '8' 'Sonde de copie serveur' 'IGNORE' 'relancez avec -ProbeCopy pour trancher'
+}
+elseif (-not $script:DestinationPrete) {
+    Add-Result '8' 'Sonde de copie serveur' 'IGNORE' `
+        'destination absente : la sonde ne prouverait rien sur l API de copie'
 }
 else {
     $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
