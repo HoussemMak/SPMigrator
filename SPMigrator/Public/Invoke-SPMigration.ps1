@@ -191,6 +191,27 @@
                 continue
             }
 
+            # ------------------------------------------------- idempotence
+            # L'état persistant ne suffit pas : une exécution sans -Resume le
+            # repart à neuf, et le contenu se retrouve copié une seconde fois.
+            # Mesuré : 63 éléments à la source, 180 à destination après trois
+            # exécutions. On interroge donc la DESTINATION, seule source de
+            # vérité sur ce qui s'y trouve déjà.
+            if ($destConnection -and -not $Plan.Options.overwrite) {
+                $cible = if ($unit.Kind -eq 'File') {
+                    "$($unit.Target)/$(Split-Path -Leaf $unit.Source)"
+                }
+                else { $unit.Target }
+
+                if (Test-SPMPathExists -ServerRelativeUrl $cible -Connection $destConnection) {
+                    $skipped++
+                    $migrees.Add($unit)   # présent à destination : sa métadonnée reste à poser
+                    Write-SPMStateRecord -Key $key -Status Skipped -SourceUrl $unit.Source -TargetUrl $unit.Target
+                    Write-SPMLog -Level DEBUG -Operation 'Migration' -Message "Déjà présent à destination : $cible"
+                    continue
+                }
+            }
+
             Write-SPMStateRecord -Key $key -Status Running -SourceUrl $unit.Source -TargetUrl $unit.Target
 
             $result = Invoke-SPMCopyJob `

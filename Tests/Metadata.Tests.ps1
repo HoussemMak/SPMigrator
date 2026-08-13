@@ -129,6 +129,87 @@ Describe 'ConvertTo-SPMSettableValue' {
     }
 }
 
+Describe 'ConvertTo-SPMSettableValue — les dates partent en ISO 8601 UTC' {
+
+    It 'convertit une date en chaine invariante, pas en format local' {
+        # Un objet [datetime] laisse PnP le rendre avec la culture COURANTE.
+        # Sur un poste francais : « 13/08/2026 09:07 », que le champ SharePoint
+        # interprete selon la locale du WEB. La valeur est alors silencieusement
+        # mal comprise, et l'ecriture rapporte pourtant un succes.
+        $r = & $script:Module {
+            ConvertTo-SPMSettableValue -Value ([datetime]::new(2024, 5, 12, 14, 30, 0, [DateTimeKind]::Utc))
+        }
+        $r | Should -BeExactly '2024-05-12T14:30:00Z'
+    }
+
+    It 'ramene une date locale en UTC' {
+        $local = [datetime]::new(2024, 5, 12, 14, 30, 0, [DateTimeKind]::Local)
+        $attendu = $local.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $r = & $script:Module { param($d) ConvertTo-SPMSettableValue -Value $d } $local
+        $r | Should -BeExactly $attendu
+    }
+
+    It 'ne produit jamais de separateur de date localise' {
+        $r = & $script:Module {
+            ConvertTo-SPMSettableValue -Value ([datetime]'2024-12-25T08:00:00Z')
+        }
+        $r | Should -Not -Match '/'
+    }
+}
+
+Describe 'Test-SPMAuthorshipApplied — une ecriture acceptee n''est pas une ecriture prise' {
+
+    It 'ne signale rien quand la relecture confirme les valeurs' {
+        Mock -ModuleName SPMigrator Get-PnPListItem {
+            [pscustomobject]@{ FieldValues = @{
+                    Created = [datetime]'2024-05-12T14:30:00Z'
+                    Author = [pscustomobject]@{ Email = 'a@b.com' }
+                }
+            }
+        }
+
+        $r = & $script:Module { param($c)
+            Test-SPMAuthorshipApplied -LibraryTitle 'Docs' -ItemId 1 -Connection $c -Expected @{
+                Created = '2024-05-12T14:30:00Z'
+                Author = 'a@b.com'
+            }
+        } $script:FakeConn
+
+        @($r).Count | Should -Be 0
+    }
+
+    It 'signale le champ dont la valeur relue differe' {
+        # Le cas mesure : Author prend, Created reste a la date de migration.
+        Mock -ModuleName SPMigrator Get-PnPListItem {
+            [pscustomobject]@{ FieldValues = @{
+                    Created = [datetime]'2026-08-13T09:07:00Z'
+                    Author = [pscustomobject]@{ Email = 'a@b.com' }
+                }
+            }
+        }
+
+        $r = & $script:Module { param($c)
+            Test-SPMAuthorshipApplied -LibraryTitle 'Docs' -ItemId 1 -Connection $c -Expected @{
+                Created = '2024-05-12T14:30:00Z'
+                Author = 'a@b.com'
+            }
+        } $script:FakeConn
+
+        @($r) | Should -Be @('Created')
+    }
+
+    It 'considere tout refuse quand l''element n''est pas relisible' {
+        Mock -ModuleName SPMigrator Get-PnPListItem { throw 'introuvable' }
+
+        $r = & $script:Module { param($c)
+            Test-SPMAuthorshipApplied -LibraryTitle 'Docs' -ItemId 1 -Connection $c `
+                -Expected @{ Created = '2024-05-12T14:30:00Z' }
+        } $script:FakeConn
+
+        @($r) | Should -Be @('Created')
+    }
+}
+
 Describe 'Set-SPMValueSet — repli champ par champ' {
 
     It 'écrit en un seul appel quand tout passe' {

@@ -148,6 +148,20 @@ function ConvertTo-SPMSettableValue {
         return $(if ($items.Count) { , $items } else { $null })
     }
 
+    # Date : ISO 8601 en UTC, culture invariante.
+    #
+    # Passer un objet [datetime] laisse PnP le convertir en chaîne avec la
+    # culture courante. Sur un poste français cela donne « 13/08/2026 09:07 »,
+    # que le champ SharePoint interprète selon la locale du WEB — pas celle du
+    # poste. Résultat : la valeur est silencieusement mal comprise, ou ignorée,
+    # et l'écriture rapporte pourtant un succès. C'est ce qui faisait tenir
+    # Author et Editor pendant que Created et Modified restaient à la date de
+    # migration.
+    if ($Value -is [datetime]) {
+        return ([datetime]$Value).ToUniversalTime().ToString(
+            "yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+
     $p = $Value.PSObject.Properties
 
     # Taxonomie : « Étiquette|GUID » est la forme attendue.
@@ -226,6 +240,74 @@ function Set-SPMValueSet {
         }
     }
     return $failed
+}
+
+function Test-SPMAuthorshipApplied {
+    <#
+    .SYNOPSIS
+        Relit un élément et retourne les champs d'authorship qui n'ont PAS pris.
+
+    .DESCRIPTION
+        `Set-PnPListItem` retourne un succès dès lors que la requête est
+        acceptée. Une date mal comprise par le champ, ou refusée en silence,
+        passe donc pour appliquée. Mesuré : Author et Editor prenaient, Created
+        et Modified non, et le bilan annonçait quatre champs restaurés.
+
+        Les dates sont comparées à la minute et en UTC : la seconde et le
+        fuseau d'affichage ne sont pas des écarts de fidélité.
+
+    .OUTPUTS
+        Noms des champs dont la valeur relue diffère de la valeur écrite.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param(
+        [Parameter(Mandatory)][string]$LibraryTitle,
+        [Parameter(Mandatory)]$ItemId,
+        [Parameter(Mandatory)][hashtable]$Expected,
+        [Parameter(Mandatory)]$Connection
+    )
+
+    $relu = Invoke-SPMWithRetry -Operation 'relecture/authorship' -PassThruErrors -ScriptBlock {
+        Get-PnPListItem -List $LibraryTitle -Id $ItemId -Connection $Connection -ErrorAction Stop
+    }
+    if (-not $relu) { return @($Expected.Keys) }
+
+    $normalise = {
+        param($v)
+        if ($null -eq $v) { return '' }
+        if ($v -is [datetime]) {
+            return ([datetime]$v).ToUniversalTime().ToString('yyyy-MM-dd HH:mm')
+        }
+        $texte = "$v"
+        # Une date écrite en ISO revient en [datetime] : on ramène les deux
+        # formes au même cadran avant de conclure à un écart.
+        $parsed = [datetime]::MinValue
+        $styles = [System.Globalization.DateTimeStyles]::AdjustToUniversal -bor
+        [System.Globalization.DateTimeStyles]::AssumeUniversal
+        if ([datetime]::TryParse($texte, [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsed)) {
+            return $parsed.ToUniversalTime().ToString('yyyy-MM-dd HH:mm')
+        }
+        if ($v.PSObject.Properties['Email'] -and $v.Email) { return "$($v.Email)" }
+        if ($v.PSObject.Properties['LookupValue'] -and $v.LookupValue) { return "$($v.LookupValue)" }
+        return $texte
+    }
+
+    $refuses = @()
+    foreach ($champ in $Expected.Keys) {
+        if (-not $relu.FieldValues.ContainsKey($champ)) { $refuses += $champ; continue }
+
+        $attendu = & $normalise $Expected[$champ]
+        $obtenu = & $normalise $relu.FieldValues[$champ]
+
+        if ($attendu -ne $obtenu) {
+            $refuses += $champ
+            Write-SPMLog -Level WARNING -Operation 'Authorship' -Message (
+                "Champ « $champ » accepté mais NON applique : ecrit « $attendu », relu « $obtenu »"
+            )
+        }
+    }
+    return $refuses
 }
 
 function Set-SPMItemMetadata {
@@ -324,9 +406,19 @@ function Set-SPMItemMetadata {
         if ($auth.Count) {
             $failed = @(Set-SPMValueSet -LibraryTitle $LibraryTitle -ItemId $TargetItem.Id `
                     -Values $auth -Connection $Connection -Operation 'authorship')
-            $etat.FailedFields += $failed
-            $etat.Authorship = if (-not $failed.Count) { 'restaurée' }
-            elseif ($failed.Count -lt $auth.Count) { "partielle ($($auth.Count - $failed.Count)/$($auth.Count))" }
+
+            # RELECTURE. Une écriture acceptée n'est pas une écriture prise en
+            # compte : SharePoint retourne un succès sur une date qu'il n'a pas
+            # comprise. Sans ce contrôle, le moteur rapportait « restaurée »
+            # pour quatre champs dont deux n'avaient pas bougé.
+            $refuses = @(Test-SPMAuthorshipApplied -LibraryTitle $LibraryTitle -ItemId $TargetItem.Id `
+                    -Expected $auth -Connection $Connection)
+
+            $enEchec = @(@($failed) + @($refuses) | Sort-Object -Unique)
+            $etat.FailedFields += $enEchec
+
+            $etat.Authorship = if (-not $enEchec.Count) { 'restaurée (verifiée)' }
+            elseif ($enEchec.Count -lt $auth.Count) { "partielle ($($auth.Count - $enEchec.Count)/$($auth.Count))" }
             else { 'non restaurée' }
         }
         elseif ($etat.Substitutions.Count) {
