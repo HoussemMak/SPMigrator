@@ -311,12 +311,15 @@ Deux fichiers, deux rôles distincts :
   schéma, pas le contenu éditorial).
 - La **parallélisation** repose sur l'asynchronisme des travaux côté service (`-NoWait`) ; il n'y a
   pas encore d'ordonnanceur multi-tâches côté client.
-- **Aucune migration complète n'a encore été exécutée par le moteur.** Ce qui EST vérifié contre un
-  tenant réel, par `Tests/Integration/Test-EngineReadiness.ps1` : le décodage des chemins,
-  l'énumération de la source, l'exclusion des dossiers système, la résolution de la bibliothèque de
-  destination, le pré-vol en ligne, et **l'API de travaux de copie elle-même**, sonde à l'appui.
-  Ce qui ne l'est pas : `Invoke-SPMigration` de bout en bout sur un volume réel, la reprise, et la
-  passe de métadonnée. Éprouvez sur un bac à sable avant la production.
+- **La préservation de l'historique des versions n'est pas mesurée.** Une migration a été vérifiée
+  de bout en bout — 63 éléments, dates, auteurs, types de contenu et colonnes conformes, relecture
+  à l'appui — mais tous les fichiers de ce jeu n'avaient qu'une seule version. « Versions OK (1) »
+  ne prouve donc rien. Utilisez `Tests/Integration/Initialize-TestFixture.ps1`, qui crée des
+  fichiers à trois versions, pour trancher.
+- **Un plan couvre UNE bibliothèque.** Migrer un site entier demande un plan par bibliothèque. Le
+  modèle « une source, une destination » ne connaît pas la notion de site.
+- **La montée en charge n'est pas éprouvée.** 63 éléments ne disent rien de 100 000 : le throttling
+  n'apparaît qu'à l'échelle, et `Get-SPMStatistics` est resté à zéro retry.
 - **Le repli local perd l'historique des versions.** `options.allowLocalFallback` autorise un
   téléchargement/téléversement quand la copie serveur est refusée sur un élément. Seule la version
   courante arrive alors — c'est une propriété du mécanisme, pas un réglage. Désactivé par défaut,

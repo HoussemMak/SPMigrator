@@ -5,6 +5,24 @@ Versionnement sémantique.
 
 ## [Non publié]
 
+### Première migration vérifiée de bout en bout
+
+63 éléments — 48 fichiers, 15 dossiers — de `MTLSite01` vers `MTLSite01backup`, mesurés par
+`Verify-MTLSite01.ps1` après coup :
+
+```
+Admin              63 → 63   OK
+MetadataApplied    63        MetadataFailed  0
+Created OK   Modified OK   Author OK   Editor OK   TypeContenu OK   Meta OK
+Fichiers ayant perdu l'authorship : 0
+```
+
+Chaque champ d'authorship est écrit, **relu et comparé** avant d'être déclaré appliqué. Les
+compteurs du bilan sont des mesures, plus des suppositions.
+
+Ce qui reste **non prouvé** et doit le rester tant qu'on ne l'a pas mesuré : la préservation de
+l'historique des versions. Tous les fichiers de ce jeu n'avaient qu'une version.
+
 ### Vérifié contre un tenant réel
 
 `Tests/Integration/Test-EngineReadiness.ps1` — huit contrôles en lecture seule, exécutés sur un
