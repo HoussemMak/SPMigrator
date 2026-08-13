@@ -74,6 +74,49 @@ $env:SPM_CERT_THUMBPRINT = '<empreinte>'   # pour l'exécution non surveillée
 
 ---
 
+## Menu interactif
+
+```powershell
+./Start-SPMigrator.ps1
+```
+
+Point d'entrée unique pour qui ne veut pas retenir sept commandes. Le menu n'implémente
+aucune logique de migration : chaque entrée appelle une fonction publique du module, si bien
+qu'une correction du moteur profite au menu sans qu'il change.
+
+```
+   ETAT           1  Vérifier les prérequis
+   PRÉPARATION    2  Charger un plan
+                  3  Charger un lot CSV
+                  4  Pré-vol : valider le plan courant
+                  5  Inventaire d'un site
+   EXÉCUTION      6  Copier le schéma (avant le contenu)
+                  7  Migrer le contenu — SIMULATION
+                  8  Migrer le contenu — RÉEL
+                  9  Reprendre une migration interrompue
+                 10  Rejouer les permissions
+                 11  Exécuter le lot CSV
+   APRÈS         12  Rapport de migration
+```
+
+Trois règles de sûreté sont câblées dans le menu :
+
+- **La simulation précède le réel** dans la liste, et ce sont deux entrées distinctes. On ne
+  déclenche pas un transfert en se trompant d'une touche.
+- **Aucune exécution sans plan chargé**, et l'en-tête indique en permanence si le plan courant
+  a passé le pré-vol. Migrer sans pré-vol exige une confirmation supplémentaire.
+- **Aucune erreur n'interrompt la session** : une action qui échoue affiche sa cause et rend la
+  main, l'état conservé.
+
+Le menu accepte aussi un démarrage direct :
+
+```powershell
+./Start-SPMigrator.ps1 -PlanPath ./mon-plan.json
+./Start-SPMigrator.ps1 -CsvPath ./examples/example-migration-batch.csv
+```
+
+---
+
 ## Démarrage rapide
 
 ### 1. Évaluer avant de migrer
@@ -152,6 +195,31 @@ chargement, jamais un échec obscur en cours d'exécution.
 | `devicelogin` | poste sans navigateur | non |
 | `certificate` | tâche planifiée, CI | **oui** |
 | `managedidentity` | Azure Automation, Functions | **oui** |
+
+### Un lot de migrations en CSV
+
+Un plan décrit **une** source et **une** destination. Pour enchaîner plusieurs transferts, le
+menu lit un CSV et génère un plan par ligne — validé par `New-SPMigrationPlan`, donc soumis
+exactement aux mêmes règles qu'un plan écrit à la main.
+
+Modèle : [`examples/example-migration-batch.csv`](examples/example-migration-batch.csv)
+
+| Colonne | Rôle |
+|---|---|
+| `Name` | nom du lot — sert au nom du plan et au fichier d'état |
+| `SourceType` | `sharepoint` ou `fileshare` |
+| `Source` | URL SharePoint, ou chemin UNC si `fileshare` |
+| `Destination` | URL de la bibliothèque ou du dossier cible |
+| `PreserveVersions` | `true` / `false` — l'historique suit-il |
+| `Incremental` | ne retransfère que ce qui a changé (signature taille + date) |
+| `Recurse` | descendre dans les sous-dossiers |
+| `Overwrite` | écraser à destination |
+| `BlockedExtensions` | extensions refusées, séparées par `;` |
+| `Enabled` | `false` désactive la ligne sans la supprimer |
+
+Les valeurs booléennes acceptent `true/false`, `oui/non`, `vrai/faux`, `1/0`. Toute autre
+valeur est **refusée** plutôt que devinée : une coquille sur `PreserveVersions` ne doit pas
+se traduire silencieusement par un historique perdu.
 
 ---
 
@@ -242,13 +310,27 @@ Deux fichiers, deux rôles distincts :
   schéma, pas le contenu éditorial).
 - La **parallélisation** repose sur l'asynchronisme des travaux côté service (`-NoWait`) ; il n'y a
   pas encore d'ordonnanceur multi-tâches côté client.
-- **La couche de transfert n'a pas encore été validée contre un tenant réel.** Les tests couvrent le
-  plan, la résilience, l'identité et la validation ; ils ne couvrent pas `CreateCopyJobs`, qui exige
-  un tenant. Tant que cette preuve manque, considérez le moteur comme non éprouvé en production.
+- **La couche de transfert n'a pas encore été validée contre un tenant réel.** Les tests de contrat
+  vérifient les signatures PnP et les paramètres effectivement transmis, mais aucun n'exécute
+  `CreateCopyJobs`. Tant que cette preuve manque, considérez le moteur comme non éprouvé en
+  production.
 - **Il n'existe aucun repli si le travail de copie échoue.** `Invoke-SPMigration` délègue tout à
   `Invoke-SPMCopyJob` ; un refus ou une erreur de l'API fait échouer l'unité, sans téléchargement /
   téléversement de secours. Un tel repli transfère le contenu mais **perd l'historique des
   versions** — c'est un arbitrage à poser explicitement, pas un défaut à masquer.
+- **Le moteur n'écrit aucune métadonnée.** Il compte sur les travaux de copie pour préserver dates,
+  auteurs, types de contenu et colonnes métier. C'est vrai des fichiers, pas des dossiers : déposer
+  un fichier dans un dossier ré-estampille ce dossier. Une réapplication explicite après copie
+  reste à porter dans le module.
+- **`options.async` ne confirme rien.** En mode asynchrone, le service accepte le travail sans
+  l'avoir exécuté : l'unité est enregistrée `Submitted`, jamais `Completed`, et le bilan la compte
+  à part. Le suivi de travail (`Receive-PnPCopyMoveJobStatus`) n'est pas branché — c'est pourquoi
+  `async` vaut **faux** par défaut.
+- **`options.recurse` ne s'applique qu'aux téléversements depuis un partage.** Une copie
+  SharePoint vers SharePoint emporte l'arborescence complète : la récursion est le fait du service.
+  `Copy-PnPFolder` refuse d'ailleurs `-Recurse` hors du jeu de paramètres `-LocalPath`.
+- **Une seule unité de travail** est produite pour tout le site quand le plan n'a pas de section
+  `tasks`. `-Resume` ne peut donc rien reprendre partiellement, et l'avancement n'est pas visible.
 
 ---
 

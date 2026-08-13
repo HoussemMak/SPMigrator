@@ -86,14 +86,30 @@ function Get-SPMSiteUrlFromResourceUrl {
 function Get-SPMServerRelativePath {
     <#
     .SYNOPSIS
-        Retourne le chemin serveur-relatif d'une URL absolue ou relative.
+        Retourne le chemin serveur-relatif DÉCODÉ d'une URL absolue ou relative.
+
+    .DESCRIPTION
+        Le décodage n'est pas un détail cosmétique. `[System.Uri]::AbsolutePath`
+        renvoie un chemin percent-encodé :
+
+            https://contoso.sharepoint.com/sites/RH/Documents partages
+            -> /sites/RH/Documents%20partages
+
+        alors que PnP.PowerShell travaille en clair : `Get-PnPWeb().ServerRelativeUrl`
+        et `item.ServerRelativeUrl` sont décodés. Passer la forme encodée à
+        `Get-PnPFolderItem` ne lève AUCUNE erreur — la cmdlet retourne simplement
+        zéro élément. Un pré-vol conclut alors « 0 erreur » sur une énumération
+        vide, et la migration ne trouve rien à copier.
+
+        Sur un tenant francophone — « Documents partages », « Frais de
+        déplacement » — cela concerne la quasi-totalité des chemins.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param([Parameter(Mandatory)][string]$Url)
 
     if ($Url.StartsWith('/')) { return $Url.TrimEnd('/') }
-    return ([System.Uri]$Url).AbsolutePath.TrimEnd('/')
+    return [System.Uri]::UnescapeDataString(([System.Uri]$Url).AbsolutePath).TrimEnd('/')
 }
 
 function Build-SPMWorkUnit {

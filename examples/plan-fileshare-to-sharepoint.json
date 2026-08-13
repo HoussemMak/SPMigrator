@@ -20,7 +20,7 @@
     "preserveVersions": true,
     "incremental": false,
     "recurse": true,
-    "async": true
+    "async": false
   },
 
   "validation": {

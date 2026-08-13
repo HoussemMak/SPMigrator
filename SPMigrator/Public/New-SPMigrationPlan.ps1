@@ -132,7 +132,10 @@
         overwrite = $false
         recurse = $true
         allowSchemaMismatch = $false
-        async = $true
+        # async = $false tant que le suivi de travail (Receive-PnPCopyMoveJobStatus)
+        # n'est pas branché : une soumission asynchrone ne peut être confirmée, et
+        # un défaut à $true faisait rapporter comme migré ce qui n'était que soumis.
+        async = $false
     } -Provided (Get-SPMPlanValue $parsed 'options')
 
     $throttle = Merge-SPMPlanSection -Defaults @{

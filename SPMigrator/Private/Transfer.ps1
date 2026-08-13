@@ -18,6 +18,35 @@
     à conteneurs Azure utilisée par SPMT, qui n'est pas exposée par les cmdlets
     PnP. Pour un usage PowerShell, CreateCopyJobs est le meilleur mécanisme
     disponible et il est très largement supérieur au download/upload.
+
+    ------------------------------------------------------------------------
+    LES QUATRE RÈGLES D'APPEL, ÉCRITES ICI ET NULLE PART AILLEURS
+    ------------------------------------------------------------------------
+
+    1. -TargetUrl désigne le DOSSIER de destination, jamais le fichier.
+       L'aide de la cmdlet est explicite : « Site or server relative URL where
+       to copy the file or folder to. Must not include the file name. »
+       Lui passer le chemin du fichier cible produit une SPMigrationQosException
+       — « impossible de vérifier l'existence de l'emplacement de destination » —
+       qu'il est facile de prendre pour un refus d'API. Ce n'en est pas un.
+
+    2. Le dossier de destination doit EXISTER avant l'appel. Copy-PnPFolder
+       échoue sinon, avec la même exception.
+
+    3. -Force ne veut pas dire « écraser ». L'écrasement, c'est -Overwrite.
+       Copy-PnPFile et Copy-PnPFolder ne déclarent pas SupportsShouldProcess :
+       leur demande de confirmation passe par ShouldContinue, que -Confirm:$false
+       ne neutralise pas. Sans -Force, une migration de N fichiers exige N
+       validations au clavier, et échoue au premier élément en hôte non interactif.
+
+    4. Le travail se soumet depuis la connexion SOURCE. CreateCopyJobs s'invoque
+       sur le site qui détient le contenu à exporter.
+
+    5. Copy-PnPFolder a DEUX jeux de paramètres, et ils ne se mélangent pas.
+       -Recurse, -RemoveAfterCopy n'existent que pour -LocalPath ;
+       -IgnoreVersionHistory, -AllowSchemaMismatch, -NoWait n'existent que pour
+       -SourceUrl. Mélanger les deux donne « Parameter set cannot be resolved ».
+       Voir le détail au point de construction du splat.
 #>
 
 function Get-SPMTransferSignature {
@@ -46,6 +75,76 @@ function Get-SPMTransferSignature {
     $parts -join '|'
 }
 
+$script:SPMWebRoots = [System.Collections.Generic.Dictionary[string, string]]::new()
+
+# Dossiers dont l'énumération a échoué pendant le dernier inventaire. Un
+# sous-arbre illisible ne doit jamais passer pour un sous-arbre vide.
+$script:SPMEnumerationFailures = [System.Collections.Generic.List[object]]::new()
+
+function Clear-SPMEnumerationFailure {
+    [CmdletBinding()]
+    param()
+    $script:SPMEnumerationFailures.Clear()
+}
+
+function Get-SPMEnumerationFailure {
+    <#
+    .SYNOPSIS
+        Retourne les dossiers illisibles rencontrés depuis le dernier Clear.
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param()
+    return @($script:SPMEnumerationFailures)
+}
+
+function Resolve-SPMTargetFolder {
+    <#
+    .SYNOPSIS
+        Crée le dossier de destination s'il n'existe pas (règle 2).
+
+    .DESCRIPTION
+        `Resolve-PnPFolder` attend un chemin SITE-relatif, alors que les unités
+        de travail portent du serveur-relatif. La racine du web est donc retirée
+        du chemin, puis mise en cache : une migration crée des centaines de
+        dossiers dans le même site, et interroger le web à chaque fois serait
+        un aller-retour gratuit.
+
+        Idempotent : `Resolve-PnPFolder` sur un dossier existant le retourne
+        sans rien modifier.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ServerRelativeUrl,
+        [Parameter(Mandatory)]$Connection
+    )
+
+    # StrictMode fait échouer l'accès à une propriété absente : on ne suppose
+    # pas que l'objet de connexion expose .Url.
+    $key = if ($Connection.PSObject.Properties['Url']) { "$($Connection.Url)" } else { "$Connection" }
+
+    if (-not $script:SPMWebRoots.ContainsKey($key)) {
+        $web = Invoke-SPMWithRetry -Operation 'web/dst' -ScriptBlock {
+            Get-PnPWeb -Connection $Connection -ErrorAction Stop
+        }
+        $script:SPMWebRoots[$key] = $web.ServerRelativeUrl.TrimEnd('/')
+    }
+    $webRoot = $script:SPMWebRoots[$key]
+
+    $siteRelative = $ServerRelativeUrl
+    if ($siteRelative.StartsWith($webRoot, [StringComparison]::OrdinalIgnoreCase)) {
+        $siteRelative = $siteRelative.Substring($webRoot.Length)
+    }
+    $siteRelative = $siteRelative.Trim('/')
+
+    # Chemin vide : la cible est la racine du site, rien à créer.
+    if (-not $siteRelative) { return }
+
+    Invoke-SPMWithRetry -Operation 'Resolve-PnPFolder' -ScriptBlock {
+        Resolve-PnPFolder -SiteRelativePath $siteRelative -Connection $Connection -ErrorAction Stop
+    } | Out-Null
+}
+
 function Invoke-SPMCopyJob {
     <#
     .SYNOPSIS
@@ -58,7 +157,17 @@ function Invoke-SPMCopyJob {
         Chemin local (partage de fichiers) à téléverser. Uniquement pour les dossiers.
 
     .PARAMETER TargetUrl
-        URL serveur-relative du dossier de destination.
+        URL serveur-relative du DOSSIER de destination — jamais du fichier.
+        Voir la règle 1 en tête de fichier.
+
+    .PARAMETER Connection
+        Connexion qui SOUMET le travail. Pour une source SharePoint, c'est la
+        connexion source (règle 4).
+
+    .PARAMETER DestinationConnection
+        Connexion utilisée pour créer le dossier de destination avant la copie
+        (règle 2). Sans elle, la préparation est ignorée et l'appelant doit
+        garantir que la cible existe.
 
     .PARAMETER PreserveVersions
         Conserve l'historique des versions (défaut : $true).
@@ -81,7 +190,8 @@ function Invoke-SPMCopyJob {
         [switch]$Recurse,
         [switch]$AllowSchemaMismatch,
         [switch]$NoWait,
-        $Connection
+        $Connection,
+        $DestinationConnection
     )
 
     if (-not $SourceUrl -and -not $LocalPath) {
@@ -105,20 +215,56 @@ function Invoke-SPMCopyJob {
         }
     }
 
+    # Règle 2 : la cible doit exister avant l'appel.
+    if ($DestinationConnection) {
+        try {
+            Resolve-SPMTargetFolder -ServerRelativeUrl $TargetUrl -Connection $DestinationConnection
+        }
+        catch {
+            Write-SPMLog -Level WARNING -Operation 'Transfer' -Message (
+                "Préparation du dossier de destination impossible : $TargetUrl — $($_.Exception.Message)"
+            )
+        }
+    }
+
     $splat = @{
         TargetUrl = $TargetUrl
+        # Règle 3 : -Force supprime la confirmation par élément, il n'écrase rien.
+        Force = $true
         ErrorAction = 'Stop'
     }
-    if ($LocalPath) { $splat.LocalPath = $LocalPath } else { $splat.SourceUrl = $SourceUrl }
     if ($Overwrite) { $splat.Overwrite = $true }
-    if ($AllowSchemaMismatch) { $splat.AllowSchemaMismatch = $true }
-    if ($NoWait) { $splat.NoWait = $true }
     if ($Connection) { $splat.Connection = $Connection }
 
-    # Le switch est inversé : on le pose seulement pour NE PAS garder les versions.
-    if (-not $PreserveVersions) { $splat.IgnoreVersionHistory = $true }
-
-    if ($Kind -eq 'Folder' -and $Recurse) { $splat.Recurse = $true }
+    # ------------------------------------------------------------------------
+    # RÈGLE 5 : les paramètres ne sont PAS interchangeables entre les deux jeux
+    # de Copy-PnPFolder. Vérifié sur PnP.PowerShell 3.1.0 :
+    #
+    #   [SourceUrl] SourceUrl, TargetUrl, Overwrite, Force,
+    #               IgnoreVersionHistory, AllowSchemaMismatch, NoWait, Connection
+    #   [LocalPath] LocalPath, TargetUrl, Overwrite, Force,
+    #               Recurse, RemoveAfterCopy, Connection
+    #
+    # -Recurse n'existe QUE pour un téléversement depuis le disque. Le poser sur
+    # une copie SharePoint vers SharePoint rend le jeu de paramètres insoluble :
+    # « Parameter set cannot be resolved ». Comme options.recurse vaut vrai par
+    # défaut, cela faisait échouer TOUTE migration de dossier entre deux sites.
+    #
+    # Ce n'est pas une perte : une copie serveur-à-serveur emporte de toute façon
+    # l'arborescence complète — la récursion est le fait du service, pas une
+    # option du client.
+    # ------------------------------------------------------------------------
+    if ($LocalPath) {
+        $splat.LocalPath = $LocalPath
+        if ($Recurse) { $splat.Recurse = $true }
+    }
+    else {
+        $splat.SourceUrl = $SourceUrl
+        if ($AllowSchemaMismatch) { $splat.AllowSchemaMismatch = $true }
+        if ($NoWait) { $splat.NoWait = $true }
+        # Le switch est inversé : on le pose seulement pour NE PAS garder les versions.
+        if (-not $PreserveVersions) { $splat.IgnoreVersionHistory = $true }
+    }
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     try {
@@ -210,8 +356,27 @@ function Get-SPMFolderInventory {
     $splat = @{ FolderSiteRelativeUrl = $siteRelative; ErrorAction = 'Stop' }
     if ($Connection) { $splat.Connection = $Connection }
 
-    $items = Invoke-SPMWithRetry -Operation 'Get-PnPFolderItem' -PassThruErrors -ScriptBlock {
-        Get-PnPFolderItem @splat
+    # Un dossier VIDE et un dossier ILLISIBLE se ressemblent : les deux donnent
+    # une énumération sans élément. Les confondre faisait disparaître des
+    # sous-arbres entiers du pré-vol, qui concluait « 0 erreur » sur un
+    # inventaire tronqué. On les distingue donc explicitement.
+    $items = $null
+    try {
+        $items = Invoke-SPMWithRetry -Operation 'Get-PnPFolderItem' -ScriptBlock {
+            Get-PnPFolderItem @splat
+        }
+    }
+    catch {
+        $message = ($_.Exception.Message -split [char]10)[0].Trim()
+        $script:SPMEnumerationFailures.Add([pscustomobject]@{
+                FolderUrl = $FolderUrl
+                Depth = $CurrentDepth
+                Error = $message
+            })
+        Write-SPMLog -Level ERROR -Operation 'Inventory' -Message (
+            "Dossier illisible, sous-arbre entier ignoré : $FolderUrl — $message"
+        )
+        return
     }
 
     if (-not $items) { return }

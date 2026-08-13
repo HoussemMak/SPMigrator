@@ -105,14 +105,29 @@
         Write-SPMLog -Level INFO -Operation 'Migration' -Message "$($units.Count) unité(s) de travail à traiter"
 
         $succeeded = 0
+        $submitted = 0
         $failed = 0
         $skipped = 0
         $simulated = 0
 
-        $destConnection = if ($PSCmdlet.ShouldProcess($Plan.Destination.Url, 'Se connecter à la destination')) {
-            Get-SPMPlanConnection -Plan $Plan -Which Destination
+        # Deux connexions, deux rôles distincts :
+        #   * la SOURCE soumet le travail de copie — CreateCopyJobs s'invoque sur
+        #     le site qui détient le contenu à exporter ;
+        #   * la DESTINATION prépare la cible (création des dossiers).
+        # N'ouvrir que la destination, comme le faisait la version précédente,
+        # revenait à demander au site cible d'exporter un contenu qu'il n'a pas.
+        $destConnection = $null
+        $srcConnection = $null
+        if ($PSCmdlet.ShouldProcess($Plan.Destination.Url, 'Se connecter aux deux sites')) {
+            $destConnection = Get-SPMPlanConnection -Plan $Plan -Which Destination
+            if ($Plan.Source.Type -eq 'sharepoint') {
+                $srcConnection = Get-SPMPlanConnection -Plan $Plan -Which Source
+            }
         }
-        else { $null }
+
+        # Un téléversement depuis un partage réseau part forcément de la
+        # destination : il n'y a pas de site source à interroger.
+        $submitConnection = $srcConnection ?? $destConnection
 
         # ------------------------------------------------------------ exécution
         foreach ($unit in $units) {
@@ -137,7 +152,8 @@
                 -Recurse:([bool]$Plan.Options.recurse) `
                 -AllowSchemaMismatch:([bool]$Plan.Options.allowSchemaMismatch) `
                 -NoWait:([bool]$Plan.Options.async) `
-                -Connection $destConnection
+                -Connection $submitConnection `
+                -DestinationConnection $destConnection
 
             if ($result.Simulated) {
                 $simulated++
@@ -145,10 +161,22 @@
             }
 
             if ($result.Success) {
-                $succeeded++
-                Write-SPMStateRecord -Key $key -Status Completed -SourceUrl $unit.Source -TargetUrl $unit.Target `
-                    -SourceSignature $unit.Signature -JobId $result.JobId `
-                    -Data @{ durationMs = [int]$result.Duration.TotalMilliseconds }
+                # Une soumission asynchrone n'est pas une réussite : le service
+                # a accepté le travail, il ne l'a pas encore exécuté. L'écrire
+                # « Completed » produisait un rapport à 100 % de réussite sur une
+                # destination restée vide.
+                if ($Plan.Options.async) {
+                    $submitted++
+                    Write-SPMStateRecord -Key $key -Status Submitted -SourceUrl $unit.Source -TargetUrl $unit.Target `
+                        -JobId $result.JobId `
+                        -Data @{ durationMs = [int]$result.Duration.TotalMilliseconds }
+                }
+                else {
+                    $succeeded++
+                    Write-SPMStateRecord -Key $key -Status Completed -SourceUrl $unit.Source -TargetUrl $unit.Target `
+                        -SourceSignature $unit.Signature -JobId $result.JobId `
+                        -Data @{ durationMs = [int]$result.Duration.TotalMilliseconds }
+                }
             }
             else {
                 $failed++
@@ -157,14 +185,25 @@
             }
         }
 
+        if ($submitted) {
+            Write-SPMLog -Level WARNING -Operation 'Migration' -Message (
+                "$submitted travail(aux) SOUMIS et non confirmés (options.async). " +
+                "Leur exécution par le service n'est pas vérifiée : ne les comptez pas comme migrés " +
+                "tant que le suivi de travail n'est pas branché. Posez options.async = false pour " +
+                "obtenir un résultat confirmé."
+            )
+        }
+
         $duration = (Get-Date) - $started
         $spmStats = Get-SPMStatistics
 
-        Write-SPMLog -Level $(if ($failed -eq 0) { 'SUCCESS' } else { 'WARNING' }) -Operation 'Migration' -Message (
-            "Terminé en $($duration.ToString('hh\:mm\:ss')) — $succeeded réussie(s), $failed en échec, $skipped ignorée(s)" +
+        Write-SPMLog -Level $(if ($failed -eq 0 -and $submitted -eq 0) { 'SUCCESS' } else { 'WARNING' }) -Operation 'Migration' -Message (
+            "Terminé en $($duration.ToString('hh\:mm\:ss')) — $succeeded confirmée(s), $failed en échec, $skipped ignorée(s)" +
+            $(if ($submitted) { ", $submitted SOUMISE(S) NON CONFIRMÉE(S)" }) +
             $(if ($simulated) { ", $simulated simulée(s)" })
         ) -Data @{
             succeeded = $succeeded
+            submitted = $submitted
             failed = $failed
             skipped = $skipped
             simulated = $simulated
@@ -181,6 +220,7 @@
 
         return [pscustomobject]@{
             Succeeded = $succeeded
+            Submitted = $submitted
             Failed = $failed
             Skipped = $skipped
             Simulated = $simulated

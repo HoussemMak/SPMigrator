@@ -5,6 +5,58 @@ Versionnement sémantique.
 
 ## [Non publié]
 
+### Corrigé — le chemin d'exécution du moteur
+
+Sept défauts qui, cumulés, rendaient toute migration impossible ou faussement réussie. Aucun
+n'était couvert par un test : c'est pourquoi ils coexistaient avec une suite verte.
+
+- **Chemins percent-encodés.** `Get-SPMServerRelativePath` dérivait de `[Uri]::AbsolutePath`, qui
+  renvoie `/sites/RH/Documents%20partages`. PnP travaille en clair : `Get-PnPFolderItem` ne lève
+  rien sur un chemin encodé et retourne **zéro élément**. Le pré-vol concluait « 0 erreur » sur une
+  énumération vide. Sur un tenant francophone, cela concernait la quasi-totalité des chemins.
+- **`-Recurse` hors de son jeu de paramètres.** `Copy-PnPFolder` ne l'accepte qu'avec `-LocalPath`.
+  Comme `options.recurse` valait vrai par défaut, **toute** copie de dossier entre deux sites
+  échouait en « Parameter set cannot be resolved ». Défaut trouvé par les nouveaux tests.
+- **`-Force` absent.** Les cmdlets de copie ne déclarent pas `SupportsShouldProcess` : leur
+  confirmation passe par `ShouldContinue`, que `-Confirm:$false` ne neutralise pas. Une migration
+  de N éléments exigeait N validations au clavier, et échouait au premier en hôte non interactif.
+- **Connexion de soumission.** Seule la destination était connectée, puis chargée de soumettre le
+  travail — soit demander au site cible d'exporter un contenu qu'il n'a pas. Les deux connexions
+  sont désormais ouvertes, et le travail part de la source.
+- **Dossier de destination non préparé.** `Copy-PnPFolder` échoue si la cible n'existe pas.
+  `Resolve-SPMTargetFolder` la crée, en chemin site-relatif, avec cache des racines de web.
+- **Soumission comptée comme réussite.** En mode asynchrone, l'unité passait `Completed` dès
+  l'acceptation du travail : un tenant rejetant tout affichait « 100 % de réussite » sur une
+  destination vide. Nouvel état `Submitted`, compté à part, et `async` à **faux** par défaut.
+- **Échecs d'énumération avalés.** Un dossier illisible et un dossier vide donnaient le même
+  résultat, et des sous-arbres entiers disparaissaient du pré-vol sans un constat. Chaque échec
+  produit maintenant une erreur, et un pré-vol ne conclut plus `Ok` sur un inventaire tronqué ni
+  sur zéro élément inspecté.
+
+### Ajouté — tests du chemin d'exécution
+
+48 tests neufs, aucun ne touchant un tenant (149 au total, contre 101).
+
+- `Tests/Contract/PnPSignature.Tests.ps1` — les règles d'appel de PnP deviennent des assertions
+  exécutables : absence de `SupportsShouldProcess`, présence de `-Force`, `-Recurse` réservé aux
+  dossiers, `SystemUpdate` disponible. Elles échoueront le jour où une version de PnP change la donne.
+- `Tests/Transfer.Tests.ps1` — vérifie les **paramètres effectivement transmis** aux cmdlets, les
+  deux jeux de `Copy-PnPFolder`, la préparation de la cible et la distinction dossier vide /
+  dossier illisible.
+- `Tests/WorkUnit.Tests.ps1` — décodage des chemins (espaces, accents, apostrophes) et valeurs par
+  défaut du plan qui engagent le résultat.
+
+### Ajouté
+
+- **`Start-SPMigrator.ps1`** — menu interactif couvrant les douze actions du moteur. Il
+  n'implémente aucune logique de migration : chaque entrée appelle une fonction publique du
+  module. La simulation précède l'exécution réelle dans la liste et en est une entrée
+  distincte ; aucune action d'exécution ne démarre sans plan chargé ; aucune erreur
+  n'interrompt la session.
+- **Lot de migrations en CSV** — `examples/example-migration-batch.csv` et sa conversion en
+  plans. Un plan par ligne, produit par `New-SPMigrationPlan`, donc soumis aux mêmes règles
+  qu'un plan écrit à la main. Les booléens ambigus sont refusés, jamais devinés.
+
 ### Supprimé
 
 - **Chaîne V1 « Folder Creator »** : `SharePoint-CreateFolders-FromCSV-V2.ps1`, `SPM.Common.psm1`,

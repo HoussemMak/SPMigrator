@@ -58,6 +58,7 @@
             LongestPath = ''
             LargestFile = ''
             LargestBytes = 0
+            EnumerationFailures = 0
         }
         $truncated = $false
 
@@ -90,8 +91,10 @@
 
         # -------------------------------------------------- validations en ligne
         if ($Online) {
-            $destUri = [System.Uri]$Plan.Destination.Url
-            $destRoot = $destUri.AbsolutePath.TrimEnd('/')
+            # Chemins DÉCODÉS : voir Get-SPMServerRelativePath. Dériver de
+            # .AbsolutePath ici ferait mesurer la longueur d'URL sur une forme
+            # percent-encodée, donc sur des caractères qui n'existent pas.
+            $destRoot = Get-SPMServerRelativePath -Url $Plan.Destination.Url
 
             # La connexion destination est ouverte des maintenant : elle sera reutilisee
             # par le pool lors de la migration, et son ouverture valide les identifiants.
@@ -100,11 +103,32 @@
             $items = @()
             if ($Plan.Source.Type -eq 'sharepoint') {
                 $srcConnection = Get-SPMPlanConnection -Plan $Plan -Which Source
-                $srcUri = [System.Uri]$Plan.Source.Url
-                $srcFolder = $srcUri.AbsolutePath
+                $srcFolder = Get-SPMServerRelativePath -Url $Plan.Source.Url
 
                 Write-SPMLog -Level INFO -Operation 'Preflight' -Message "Énumération de la source : $srcFolder"
+                Clear-SPMEnumerationFailure
                 $items = @(Get-SPMFolderInventory -FolderUrl $srcFolder -Connection $srcConnection)
+
+                # Un sous-arbre illisible fausse tout ce qui suit : les compteurs,
+                # la plus longue URL, le verdict. Le signaler comme erreur est le
+                # seul moyen d'empêcher un pré-vol vert sur un inventaire tronqué.
+                foreach ($echec in (Get-SPMEnumerationFailure)) {
+                    $findings.Add((New-SPMValidationFinding -Severity Error -Rule 'source.enumeration' `
+                                -Message "Dossier illisible : le sous-arbre n'a pas pu être inspecté ($($echec.Error))" `
+                                -Path $echec.FolderUrl `
+                                -Remediation 'Vérifiez les permissions du compte de migration sur ce dossier, puis relancez le pré-vol.'))
+                }
+                $stats.EnumerationFailures = @(Get-SPMEnumerationFailure).Count
+
+                # Zéro élément sur une source SharePoint déclarée n'est presque
+                # jamais un vrai « dossier vide » : c'est le symptôme d'une URL
+                # qui ne désigne pas ce qu'on croit.
+                if ($items.Count -eq 0 -and $stats.EnumerationFailures -eq 0) {
+                    $findings.Add((New-SPMValidationFinding -Severity Error -Rule 'source.empty' `
+                                -Message 'Aucun élément trouvé à la source. Un pré-vol ne peut rien conclure sur une énumération vide.' `
+                                -Path $srcFolder `
+                                -Remediation 'Vérifiez que source.url désigne bien une bibliothèque ou un dossier existant, et que le compte y a accès.'))
+                }
             }
             else {
                 Write-SPMLog -Level INFO -Operation 'Preflight' -Message "Énumération du partage : $($Plan.Source.Path)"
@@ -165,7 +189,7 @@
                 # --- longueur d'URL PROJETÉE à destination ---
                 $relative = $item.ServerRelativeUrl
                 if ($Plan.Source.Type -eq 'sharepoint') {
-                    $srcBase = ([System.Uri]$Plan.Source.Url).AbsolutePath.TrimEnd('/')
+                    $srcBase = Get-SPMServerRelativePath -Url $Plan.Source.Url
                     if ($relative.StartsWith($srcBase, [StringComparison]::OrdinalIgnoreCase)) {
                         $relative = $relative.Substring($srcBase.Length).TrimStart('/')
                     }

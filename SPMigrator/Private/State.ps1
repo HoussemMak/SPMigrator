@@ -119,7 +119,12 @@ function Write-SPMStateRecord {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Key,
-        [Parameter(Mandatory)][ValidateSet('Pending', 'Running', 'Completed', 'Failed', 'Skipped')][string]$Status,
+        # « Submitted » : le service a ACCEPTÉ le travail de copie, il ne l'a pas
+        # encore exécuté. Distinguer cet état de « Completed » est ce qui empêche
+        # un rapport d'annoncer 100 % de réussite sur une destination vide.
+        [Parameter(Mandatory)]
+        [ValidateSet('Pending', 'Running', 'Submitted', 'Completed', 'Failed', 'Skipped')]
+        [string]$Status,
         [string]$SourceUrl,
         [string]$TargetUrl,
         [string]$SourceSignature,

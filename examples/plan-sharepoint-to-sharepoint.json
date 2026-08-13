@@ -23,7 +23,7 @@
     "incremental": true,
     "overwrite": false,
     "recurse": true,
-    "async": true,
+    "async": false,
     "throttle": {
       "maxParallel": 4,
       "maxRetries": 6,

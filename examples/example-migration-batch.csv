@@ -1,0 +1,6 @@
+Name,SourceType,Source,Destination,PreserveVersions,Incremental,Recurse,Overwrite,BlockedExtensions,Enabled
+rh-archives,sharepoint,https://contoso.sharepoint.com/sites/RH-Ancien/Documents partages/Archives,https://contoso.sharepoint.com/sites/RH/Documents partages/Archives,true,true,true,false,.pst;.tmp,true
+rh-contrats,sharepoint,https://contoso.sharepoint.com/sites/RH-Ancien/Documents partages/Contrats,https://contoso.sharepoint.com/sites/RH/Documents partages/Contrats,true,true,true,false,.pst;.tmp;.exe,true
+direction-partage,fileshare,\\serveur-fichiers\Direction\Archives,https://contoso.sharepoint.com/sites/Direction/Documents partages/Archives,true,false,true,false,.pst;.tmp;.lnk,true
+marketing-visuels,sharepoint,https://contoso.sharepoint.com/sites/Marketing/Documents partages/Visuels,https://contoso.sharepoint.com/sites/Marketing-2026/Documents partages/Visuels,true,true,true,false,.tmp,true
+finance-cloture,sharepoint,https://contoso.sharepoint.com/sites/Finance/Documents partages/Cloture,https://contoso.sharepoint.com/sites/Finance-Archive/Documents partages/Cloture,true,false,true,false,.pst;.tmp,false
