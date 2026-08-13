@@ -49,6 +49,39 @@ Un site bac à sable est nécessaire. Les deux bibliothèques de test y seront c
 
 ## Déroulé
 
+### Étape 0 — Aptitude, sans rien écrire
+
+Avant de créer quoi que ce soit, vérifiez que le moteur tient debout **contre votre tenant**.
+Les 190 tests unitaires prouvent que le code est cohérent ; ils ne prouvent pas que SharePoint
+accepte ce qu'il envoie.
+
+```powershell
+./Tests/Integration/Test-EngineReadiness.ps1 `
+    -SourceUrl 'https://<tenant>.sharepoint.com/sites/<src>/Documents partages' `
+    -TargetUrl 'https://<tenant>.sharepoint.com/sites/<dst>/Archives'
+```
+
+Sept contrôles en lecture seule : prérequis, connexions, décodage des chemins, énumération de
+la source, schéma et versionnage à destination, pré-vol en ligne, simulation. Aucune écriture.
+
+| Contrôle en échec | Ce que cela veut dire |
+|---|---|
+| **3 Chemins decodes** | Un `%20` subsiste : le chemin n'atteindra pas SharePoint |
+| **4 Enumeration** | Zéro élément — l'URL ne désigne pas ce que vous croyez, ou l'accès manque |
+| **5 Versionnage** | Sans versionnage à destination, l'historique n'a nulle part où s'écrire |
+| **6 Pre-vol** | À lire : sur un jeu à cas limites, l'échec est le résultat attendu |
+
+Ajoutez `-ProbeCopy` pour trancher la seule question qui décide de tout le reste — l'API de
+travaux de copie est-elle autorisée sur ce tenant ? Ce contrôle copie **un** fichier dans un
+dossier sonde qu'il supprime ensuite. C'est le seul qui écrit, et il coûte trente secondes.
+
+```powershell
+./Tests/Integration/Test-EngineReadiness.ps1 -SourceUrl $src -TargetUrl $dst -ProbeCopy
+```
+
+Un refus ici signifie que l'historique des versions ne sera pas récupérable sans consentement
+administrateur — mieux vaut le savoir avant d'avoir vidé une destination.
+
 ### Étape 1 — Préparer le jeu de test
 
 ```powershell
