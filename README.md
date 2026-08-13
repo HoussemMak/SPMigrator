@@ -27,6 +27,7 @@ SPMigrator prend le problème autrement :
 | Réglages de bibliothèque | versionnage, parfois | les sept réglages posés **même à faux**, puis relus |
 | Échec à 80 % | tout recommencer | `-Resume` reprend où ça s'est arrêté |
 | Validation avant lancement | aucune | pré-vol : URL, noms, tailles, extensions |
+| Ce que le tenant autorise | découvert au premier échec | **mesuré avant** : copie serveur, droits, destination |
 | Simulation | impossible | `-WhatIf` sur toute écriture |
 | Exécution planifiée | impossible (invites interactives) | certificat / identité managée |
 
@@ -237,7 +238,8 @@ se traduire silencieusement par un historique perdu.
 | Commande | Rôle |
 |---|---|
 | `New-SPMigrationPlan` | Charge et valide un plan JSON/YAML |
-| `Test-SPMigrationPlan` | Validation pré-vol, avec ou sans connexion |
+| `Test-SPMigrationPlan` | Validation pré-vol, avec ou sans connexion (`-ProbeCapability`) |
+| `Test-SPMTenantCapability` | Ce que le tenant autorise : copie serveur, création de bibliothèque, modèle de site |
 | `Invoke-SPMigration` | Exécute le plan (`-WhatIf`, `-Resume`, `-Incremental`) |
 | `New-SPSiteInventory` | Inventaire d'évaluation avant migration |
 | `Copy-SPSiteStructure` | Colonnes, types de contenu, listes, vues, navigation (`-Method Auto`) |

@@ -5,6 +5,43 @@ Versionnement sémantique.
 
 ## [Non publié]
 
+### Ce que le tenant autorise, mesuré avant de partir
+
+**Le pré-vol ne disait rien de la destination.** Il énumérait la source, vérifiait noms, tailles et
+longueurs d'URL — et n'écrivait rien. Il ne pouvait donc pas dire si la copie serveur fonctionne
+sur ce tenant, ni si le compte peut y créer une bibliothèque. Toute une session a été perdue à
+confondre un bug d'appel client avec un refus du service, faute de cette mesure.
+
+`Test-SPMTenantCapability` la rend, en deux étages que rien ne mélange. En lecture seule : les
+connexions, les droits effectifs à destination (`ManageLists`, `ManageWeb`), la présence de la
+bibliothèque cible. Sur `-ProbeCopy` seulement : un dossier temporaire, une copie du plus petit
+fichier, une suppression. Les trois opérations sont jugées séparément — les confondre faisait lire
+« Accès refusé » comme un bridage de l'API alors que le refus portait sur la création du dossier.
+
+Un droit illisible reste **inconnu**, jamais « refusé » : conclure l'inverse ferait renoncer à une
+migration possible. Un échec de copie qui n'est pas un refus reste **non concluant** : le dire
+« refusée » condamnerait à tort la préservation des versions.
+
+`Test-SPMigrationPlan -Online` s'en sert pour trancher au lieu de deviner. Copie refusée et repli
+désactivé : **erreur bloquante** — la migration ne transférerait rien. Copie refusée et repli
+accepté : avertissement, l'historique sera perdu. Sonde non exécutée : le pré-vol le dit, plutôt
+que de supposer.
+
+**Le scénario d'intégration existait en neuf étapes de README, à dérouler à la main.**
+`Tests/Integration/Migration.Integration.Tests.ps1` en fait des assertions : le moteur doit être
+apte, la copie serveur doit être autorisée, le pré-vol doit **échouer** sur les cas limites, la
+migration doit rendre `Failed = 0` et `Submitted = 0`, la fidélité doit comparer plus de zéro
+fichier et conclure `Ok`, la reprise doit tout ignorer, le rapport ne doit poser aucune réserve.
+
+Sans `SPM_TEST_SITE`, chaque test s'annonce ignoré au lieu de tomber en panne : le fichier n'est
+plus exclu de la CI, il s'y découvre et s'y exécute. Un travail `integration` distinct le lance à
+la demande et chaque nuit ; sans bac à sable configuré il le **dit**, parce que des tests qui
+s'ignorent en silence se lisent comme des tests qui passent. Et la couverture conditionne enfin
+quelque chose : plancher à 50 %, sous la mesure du jour — il n'exige pas de progresser, il interdit
+de reculer.
+
+246 tests (11 neufs, 8 d'intégration ignorés hors bac à sable), 0 échec, couverture 55,3 %.
+
 ### Vague 2 — mesurer le bon périmètre, et ne pas le dire de travers
 
 Quatre chantiers d'un même registre : l'outil mesurait autre chose que ce qu'il transférait, ou

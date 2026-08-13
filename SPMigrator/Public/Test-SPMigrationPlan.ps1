@@ -42,6 +42,12 @@
 
         [switch]$Online,
 
+        # Ajoute la sonde de capacité du tenant. SEUL mode où le pré-vol écrit :
+        # un dossier temporaire à destination, supprimé ensuite. Sans elle, le
+        # pré-vol ne dit jamais si la copie serveur est autorisée ici — la
+        # question qui décide de la préservation des versions.
+        [switch]$ProbeCapability,
+
         [ValidateRange(0, [int]::MaxValue)]
         [int]$MaxItems = 0
     )
@@ -61,6 +67,7 @@
             EnumerationFailures = 0
         }
         $truncated = $false
+        $capacite = $null
 
         # ------------------------------------------------ validations locales
         if ($Plan.Source.Type -eq 'fileshare') {
@@ -98,7 +105,7 @@
 
             # La connexion destination est ouverte des maintenant : elle sera reutilisee
             # par le pool lors de la migration, et son ouverture valide les identifiants.
-            Get-SPMPlanConnection -Plan $Plan -Which Destination | Out-Null
+            $dstConnection = Get-SPMPlanConnection -Plan $Plan -Which Destination
 
             $items = @()
             if ($Plan.Source.Type -eq 'sharepoint') {
@@ -229,6 +236,54 @@
                 }
             }
 
+            # ------------------------------------- capacité mesurée du tenant
+            # Le pré-vol savait dire ce que la SOURCE contient, jamais ce que la
+            # DESTINATION autorise. Un plan parfaitement valide échouait donc au
+            # premier transfert, sur un refus qu'un appel de trente secondes
+            # aurait révélé avant le lancement.
+            if ($Plan.Source.Type -eq 'sharepoint') {
+                try {
+                    $capacite = Test-SPMTenantCapability -SourceUrl $Plan.Source.Url -TargetUrl $Plan.Destination.Url `
+                        -SourceConnection $srcConnection -DestinationConnection $dstConnection `
+                        -ProbeCopy:$ProbeCapability -Confirm:$false
+
+                    if ($capacite.CanCreateList -eq $false) {
+                        $findings.Add((New-SPMValidationFinding -Severity Warning -Rule 'tenant.manageLists' `
+                                    -Message 'Le compte n''a pas le droit de créer une bibliothèque à destination : la recréation de schéma échouera.' `
+                                    -Remediation 'Créez les bibliothèques cibles à la main, ou accordez ManageLists au compte de migration.'))
+                    }
+
+                    if ($capacite.ServerCopy -eq 'non') {
+                        # Le seul cas où le pré-vol peut affirmer que la migration
+                        # ne transférerait rien : copie refusée, aucun repli.
+                        if ($Plan.Options.allowLocalFallback) {
+                            $findings.Add((New-SPMValidationFinding -Severity Warning -Rule 'tenant.serverCopy' `
+                                        -Message 'Copie serveur REFUSÉE par le tenant : le repli local prendra le relais et l''HISTORIQUE DES VERSIONS sera perdu.' `
+                                        -Remediation 'Faites lever la restriction, ou acceptez explicitement la perte des versions.'))
+                        }
+                        else {
+                            $findings.Add((New-SPMValidationFinding -Severity Error -Rule 'tenant.serverCopy' `
+                                        -Message 'Copie serveur REFUSÉE par le tenant et repli local désactivé : la migration ne transférerait rien.' `
+                                        -Remediation 'Faites lever la restriction, ou posez options.allowLocalFallback = true en acceptant la perte des versions.'))
+                        }
+                    }
+                    elseif ($capacite.ServerCopy -eq 'oui') {
+                        $findings.Add((New-SPMValidationFinding -Severity Info -Rule 'tenant.serverCopy' `
+                                    -Message 'Copie serveur AUTORISÉE, mesurée : l''historique des versions est récupérable.'))
+                    }
+                    else {
+                        $findings.Add((New-SPMValidationFinding -Severity Info -Rule 'tenant.serverCopy' `
+                                    -Message 'Copie serveur non éprouvée : le pré-vol n''écrit pas sans -ProbeCapability.' `
+                                    -Remediation 'Relancez avec -ProbeCapability pour trancher avant la migration, pas pendant.'))
+                    }
+                }
+                catch {
+                    $findings.Add((New-SPMValidationFinding -Severity Warning -Rule 'tenant.capability' `
+                                -Message "Capacité du tenant non mesurée : $(($_.Exception.Message -split [char]10)[0])" `
+                                -Remediation 'La migration reste possible, mais un refus du service ne sera découvert qu''en cours de route.'))
+                }
+            }
+
             if ($stats.Files -gt $script:SPMLimits.ListViewThreshold) {
                 $findings.Add((New-SPMValidationFinding -Severity Warning -Rule 'listview.threshold' `
                             -Message "$($stats.Files) fichiers dans un même périmètre : au-delà du seuil d'affichage de $($script:SPMLimits.ListViewThreshold)." `
@@ -247,6 +302,7 @@
             Statistics = [pscustomobject]$stats
             Truncated = $truncated
             Online = [bool]$Online
+            Capability = $capacite
         }
 
         Write-SPMLog -Level $(if ($result.Ok) { 'SUCCESS' } else { 'ERROR' }) -Operation 'Preflight' -Message (

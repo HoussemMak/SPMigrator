@@ -54,7 +54,12 @@
 
         [switch]$Incremental,
 
-        [switch]$SkipPreflight
+        [switch]$SkipPreflight,
+
+        # Fait mesurer au pré-vol ce que le tenant autorise — copie serveur
+        # comprise — au lieu de le découvrir sur la première unité. Écrit un
+        # dossier temporaire à destination, supprimé ensuite.
+        [switch]$ProbeCapability
     )
 
     process {
@@ -106,7 +111,14 @@
         # ------------------------------------------------------------ pré-vol
         $preflight = $null
         if (-not $SkipPreflight) {
-            $preflight = Test-SPMigrationPlan -Plan $Plan -Online
+            $preflight = Test-SPMigrationPlan -Plan $Plan -Online -ProbeCapability:$ProbeCapability
+
+            if ($preflight.PSObject.Properties['Capability'] -and $preflight.Capability) {
+                Write-SPMLog -Level INFO -Operation 'Migration' -Message (
+                    "Capacité mesurée du tenant : transfert — $($preflight.Capability.RecommendedTransfer) ; " +
+                    "schéma — $($preflight.Capability.RecommendedSchemaMethod)"
+                )
+            }
             if (-not $preflight.Ok) {
                 Write-SPMLog -Level ERROR -Operation 'Migration' -Message (
                     "Pré-vol en échec : $($preflight.ErrorCount) erreur(s) bloquante(s). Migration annulée."

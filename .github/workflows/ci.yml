@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  # Le scénario d'intégration ne peut pas s'exécuter sur une pull request : il
+  # écrit sur un vrai site. Il tourne la nuit, quand un bac à sable est
+  # configuré, et à la demande.
+  schedule:
+    - cron: '0 5 * * *'
 
 permissions:
   contents: read
@@ -70,8 +75,10 @@ jobs:
         run: |
           $config = New-PesterConfiguration
           $config.Run.Path = './Tests'
-          # Tests/Integration exige un vrai tenant : hors perimetre de la CI.
-          $config.Run.ExcludePath = './Tests/Integration'
+          # Tests/Integration n'est PLUS exclu. Sans SPM_TEST_SITE, ses tests
+          # s'annoncent ignores au lieu d'echouer : les executer ici prouve au
+          # moins qu'ils restent syntaxiquement valides et decouvrables. Un
+          # fichier de test exclu de la CI cesse d'exister.
           $config.Run.PassThru = $true
           $config.Output.Verbosity = 'Detailed'
           $config.TestResult.Enabled = $true
@@ -81,9 +88,19 @@ jobs:
           $config.CodeCoverage.OutputPath = './coverage.xml'
 
           $result = Invoke-Pester -Configuration $config
-          Write-Host "Couverture : $([math]::Round($result.CodeCoverage.CoveragePercent, 1)) %"
+          $couverture = [math]::Round($result.CodeCoverage.CoveragePercent, 1)
+          Write-Host "Couverture : $couverture % — $($result.SkippedCount) test(s) ignoré(s)"
           if ($result.FailedCount -gt 0) {
               Write-Host "::error::$($result.FailedCount) test(s) en échec"
+              exit 1
+          }
+
+          # Un chiffre de couverture qui ne conditionne rien n'est qu'une
+          # décoration. Le plancher est volontairement sous la mesure du jour
+          # (55,5 %) : il n'exige pas de progresser, il interdit de reculer.
+          $plancher = 50.0
+          if ($couverture -lt $plancher) {
+              Write-Host "::error::Couverture $couverture % sous le plancher de $plancher %"
               exit 1
           }
 
@@ -95,6 +112,88 @@ jobs:
           path: |
             testResults.xml
             coverage.xml
+          if-no-files-found: ignore
+
+  # Le seul travail qui touche un vrai tenant. Jamais sur une pull request :
+  # il écrit. À la demande, et la nuit, là où un bac à sable est configuré.
+  integration:
+    name: Scénario contre un tenant
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: windows-latest
+    environment: integration
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache des modules PowerShell
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Documents/PowerShell/Modules
+          key: psmodules-integration-pester5-pnp3
+
+      - name: Installer les dépendances
+        shell: pwsh
+        run: |
+          Set-PSRepository PSGallery -InstallationPolicy Trusted
+          if (-not (Get-Module Pester -ListAvailable)) {
+              Install-Module Pester -Scope CurrentUser -Force -SkipPublisherCheck
+          }
+          if (-not (Get-Module PnP.PowerShell -ListAvailable)) {
+              Install-Module PnP.PowerShell -MinimumVersion 2.12.0 -Scope CurrentUser -Force -AllowClobber
+          }
+
+      # Sans bac à sable déclaré, le travail s'arrête ici en le DISANT. Des
+      # tests qui s'ignorent en silence se lisent comme des tests qui passent.
+      - name: Vérifier qu'un bac à sable est configuré
+        id: garde
+        shell: pwsh
+        env:
+          SPM_TEST_SITE: ${{ secrets.SPM_TEST_SITE }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SPM_TEST_SITE)) {
+              Write-Host '::warning::SPM_TEST_SITE absent : le scénario d''intégration n''a PAS été exécuté.'
+              "configure=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+          else {
+              "configure=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
+      # Authentification par certificat : le mode interactif suppose quelqu'un
+      # devant l'écran, ce qui n'existe pas dans un travail planifié.
+      - name: Scénario d'intégration
+        if: steps.garde.outputs.configure == 'true'
+        shell: pwsh
+        env:
+          SPM_TEST_SITE: ${{ secrets.SPM_TEST_SITE }}
+          SPM_CLIENT_ID: ${{ secrets.SPM_CLIENT_ID }}
+          SPM_TENANT: ${{ secrets.SPM_TENANT }}
+          SPM_CERT_THUMBPRINT: ${{ secrets.SPM_CERT_THUMBPRINT }}
+        run: |
+          $config = New-PesterConfiguration
+          $config.Run.Path = './Tests/Integration'
+          $config.Filter.Tag = 'Integration'
+          $config.Run.PassThru = $true
+          $config.Output.Verbosity = 'Detailed'
+          $config.TestResult.Enabled = $true
+          $config.TestResult.OutputPath = './integrationResults.xml'
+
+          $result = Invoke-Pester -Configuration $config
+          Write-Host "Intégration : $($result.PassedCount) réussi(s), $($result.FailedCount) échec(s), $($result.SkippedCount) ignoré(s)"
+
+          if ($result.FailedCount -gt 0) { exit 1 }
+          # Tout ignorer alors qu'un site est configuré signale une panne de
+          # configuration, pas un succès.
+          if ($result.PassedCount -eq 0) {
+              Write-Host '::error::Aucun test d''intégration exécuté malgré un bac à sable déclaré.'
+              exit 1
+          }
+
+      - name: Publier les résultats d'intégration
+        if: always() && steps.garde.outputs.configure == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-results
+          path: integrationResults.xml
           if-no-files-found: ignore
 
   confidentialite:

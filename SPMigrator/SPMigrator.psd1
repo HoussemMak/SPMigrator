@@ -32,6 +32,7 @@ rapports exploitables (NDJSON + HTML).
         'New-SPMigrationPlan'
         'New-SPSiteInventory'
         'Test-SPMigrationPlan'
+        'Test-SPMTenantCapability'
         # --- socle ---
         'Connect-SPMSite'
         'Disconnect-SPMAllSites'

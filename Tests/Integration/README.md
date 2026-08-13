@@ -25,6 +25,41 @@ pendant une migration de production.
 
 ---
 
+## Le scénario, exécuté plutôt que lu
+
+`Migration.Integration.Tests.ps1` transforme les neuf étapes ci-dessous en assertions. Un
+scénario que personne ne déroule ne prouve rien — et celui-ci ne l'était pas.
+
+```powershell
+$env:SPM_TEST_SITE = 'https://<tenant>.sharepoint.com/sites/<bac-a-sable>'
+$env:SPM_CLIENT_ID = '<client-id>'
+
+Invoke-Pester ./Tests/Integration -Tag Integration
+```
+
+Sans `SPM_TEST_SITE`, chaque test **s'annonce ignoré** au lieu de tomber en panne : le fichier
+vit donc dans la même suite que les autres, se découvre partout, et ne s'exécute que là où un
+bac à sable existe. C'est ce qui lui évite le sort de l'ancien scénario, exclu de la CI et
+oublié.
+
+Ce que la suite exige, et qui n'était affirmé nulle part :
+
+| Assertion | Ce qu'elle empêche |
+|---|---|
+| `Test-EngineReadiness` rend `Ok` | Conclure sur une migration alors que le moteur n'est pas apte ici |
+| `ServerCopy = 'oui'`, sonde à l'appui | Supposer la préservation des versions au lieu de la mesurer |
+| Le pré-vol **échoue** sur les cas limites | Un pré-vol inutile qui laisse passer fichier vide et nom trop long |
+| `Failed = 0` **et** `Submitted = 0` | Compter une soumission asynchrone comme un transfert |
+| `Fidelite.Compared > 0` **et** `Ok` | « Aucun écart » prononcé sur zéro comparaison |
+| Reprise : `Succeeded = 0`, `Skipped > 0` | Un état persistant qui ne reprend rien et recopie tout |
+| Rapport sans réserve | Un bilan vert sur une destination vide |
+
+Le travail CI `integration` l'exécute à la demande (`workflow_dispatch`) et chaque nuit, avec
+`SPM_TEST_SITE` en secret. Sans ce secret, le travail le **dit** au lieu de passer en vert :
+des tests qui s'ignorent en silence se lisent comme des tests qui passent.
+
+---
+
 ## Prérequis
 
 ```powershell
