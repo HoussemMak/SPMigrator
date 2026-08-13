@@ -25,6 +25,7 @@ rapports exploitables (NDJSON + HTML).
 
     FunctionsToExport = @(
         'Copy-SPMigrationPermission'
+        'Copy-SPSiteSchema'
         'Copy-SPSiteStructure'
         'Get-SPMigrationReport'
         'Invoke-SPMigration'

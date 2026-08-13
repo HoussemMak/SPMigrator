@@ -102,13 +102,16 @@
 
         # ------------------------------------------------- construction du lot
         $units = Build-SPMWorkUnit -Plan $Plan
-        Write-SPMLog -Level INFO -Operation 'Migration' -Message "$($units.Count) unité(s) de travail à traiter"
+        Write-SPMLog -Level INFO -Operation 'Migration' -Message "$($units.Count) unité(s) racine"
 
         $succeeded = 0
         $submitted = 0
         $failed = 0
         $skipped = 0
         $simulated = 0
+        $fallbackUsed = 0
+        $metadataApplied = 0
+        $metadataFailed = 0
 
         # Deux connexions, deux rôles distincts :
         #   * la SOURCE soumet le travail de copie — CreateCopyJobs s'invoque sur
@@ -128,6 +131,34 @@
         # Un téléversement depuis un partage réseau part forcément de la
         # destination : il n'y a pas de site source à interroger.
         $submitConnection = $srcConnection ?? $destConnection
+
+        # ------------------------------------------------- éclatement en unités
+        # Sans éclatement, tout le site tient dans UNE unité : une seule clé
+        # d'état, donc aucune reprise partielle et aucun avancement visible.
+        if ($srcConnection -and "$($Plan.Options.granularity)" -eq 'item') {
+            $expanded = [System.Collections.Generic.List[object]]::new()
+            foreach ($unit in $units) {
+                foreach ($u in (Expand-SPMWorkUnit -Unit $unit -Connection $srcConnection)) {
+                    $expanded.Add($u)
+                }
+            }
+            if ($expanded.Count) { $units = $expanded.ToArray() }
+
+            $echecs = @(Get-SPMEnumerationFailure)
+            if ($echecs.Count) {
+                Write-SPMLog -Level ERROR -Operation 'Migration' -Message (
+                    "$($echecs.Count) dossier(s) illisible(s) : leur contenu ne sera PAS migré. " +
+                    'Traitez-les avant de considérer la migration comme complète.'
+                )
+            }
+        }
+
+        Write-SPMLog -Level INFO -Operation 'Migration' -Message "$($units.Count) unité(s) de travail à traiter"
+
+        # Ce qui a été transféré, pour la passe de métadonnée. On n'y remet que
+        # les unités réellement traitées : réappliquer sur une unité ignorée
+        # ferait mentir le bilan.
+        $migrees = [System.Collections.Generic.List[object]]::new()
 
         # ------------------------------------------------------------ exécution
         foreach ($unit in $units) {
@@ -160,7 +191,35 @@
                 continue
             }
 
+            # ---------------------------------------------- repli niveau 2
+            # La bascule est décidée PAR UNITÉ. Un drapeau global condamnerait
+            # toute la suite de l'exécution sur un échec isolé — un fichier
+            # verrouillé suffirait à faire perdre l'historique de tous les autres.
+            if (-not $result.Success -and $Plan.Options.allowLocalFallback -and
+                $unit.Kind -eq 'File' -and $srcConnection) {
+
+                Write-SPMLog -Level WARNING -Operation 'Transfer' -Message (
+                    "Copie serveur refusée sur $($unit.Source), repli local — " +
+                    'HISTORIQUE DES VERSIONS PERDU pour cet élément.'
+                )
+
+                $repli = Invoke-SPMLocalTransfer -SourceUrl $unit.SourceUrl `
+                    -TargetFolderServerRelative $unit.Target `
+                    -SourceConnection $srcConnection -DestinationConnection $destConnection
+
+                if ($repli.Success) {
+                    $result = [pscustomobject]@{
+                        Success = $true; Simulated = $false; JobId = $null
+                        Duration = $result.Duration; Source = $result.Source
+                        Target = $result.Target; Error = $null
+                        Mechanism = 'local'; VersionsLost = $true
+                    }
+                    $fallbackUsed++
+                }
+            }
+
             if ($result.Success) {
+                $migrees.Add($unit)
                 # Une soumission asynchrone n'est pas une réussite : le service
                 # a accepté le travail, il ne l'a pas encore exécuté. L'écrire
                 # « Completed » produisait un rapport à 100 % de réussite sur une
@@ -185,6 +244,64 @@
             }
         }
 
+        # ------------------------------------------- passe de métadonnée
+        # EN ORDRE INVERSE, et c'est tout l'intérêt : déposer un fichier dans un
+        # dossier met à jour le Modified et le « Modifié par » de ce dossier.
+        # L'énumération rend les parents avant leurs enfants ; les parcourir à
+        # l'envers garantit donc qu'un dossier est estampillé APRÈS son contenu.
+        if ($Plan.Options.applyMetadata -and $srcConnection -and $destConnection -and $migrees.Count) {
+            Write-SPMLog -Level INFO -Operation 'Metadata' -Message (
+                "Application de la métadonnée sur $($migrees.Count) élément(s), du plus profond au plus haut"
+            )
+            Clear-SPMFieldCache
+
+            $libraryTitle = Get-SPMListTitleForPath -ServerRelativeUrl $units[0].Target -Connection $destConnection
+
+            if (-not $libraryTitle) {
+                Write-SPMLog -Level WARNING -Operation 'Metadata' -Message (
+                    "Bibliothèque de destination non identifiée pour $($units[0].Target) : métadonnée non appliquée."
+                )
+            }
+            else {
+                for ($i = $migrees.Count - 1; $i -ge 0; $i--) {
+                    $unit = $migrees[$i]
+                    try {
+                        $srcItem = Get-SPMItemForPath -ServerRelativeUrl $unit.Source -Kind $unit.Kind `
+                            -Connection $srcConnection
+                        $dstPath = if ($unit.Kind -eq 'File') {
+                            "$($unit.Target)/$(Split-Path -Leaf $unit.Source)"
+                        }
+                        else { $unit.Target }
+                        $dstItem = Get-SPMItemForPath -ServerRelativeUrl $dstPath -Kind $unit.Kind `
+                            -Connection $destConnection
+
+                        if (-not $srcItem -or -not $dstItem) {
+                            $metadataFailed++
+                            continue
+                        }
+
+                        $meta = Set-SPMItemMetadata -SourceItem $srcItem -TargetItem $dstItem `
+                            -LibraryTitle $libraryTitle -Connection $destConnection
+
+                        if ($meta.FailedFields.Count) { $metadataFailed++ } else { $metadataApplied++ }
+                    }
+                    catch {
+                        $metadataFailed++
+                        Write-SPMLog -Level WARNING -Operation 'Metadata' -Message (
+                            "Métadonnée non appliquée sur $($unit.Source) : $(($_.Exception.Message -split [char]10)[0])"
+                        )
+                    }
+                }
+            }
+        }
+
+        if ($fallbackUsed) {
+            Write-SPMLog -Level WARNING -Operation 'Migration' -Message (
+                "$fallbackUsed élément(s) transféré(s) par repli local : leur HISTORIQUE DE VERSIONS " +
+                "est perdu. Seule la version courante est arrivée."
+            )
+        }
+
         if ($submitted) {
             Write-SPMLog -Level WARNING -Operation 'Migration' -Message (
                 "$submitted travail(aux) SOUMIS et non confirmés (options.async). " +
@@ -207,6 +324,9 @@
             failed = $failed
             skipped = $skipped
             simulated = $simulated
+            fallbackUsed = $fallbackUsed
+            metadataApplied = $metadataApplied
+            metadataFailed = $metadataFailed
             durationMs = [int]$duration.TotalMilliseconds
             retries = $spmStats.Retries
             throttleEvents = $spmStats.ThrottleEvents
@@ -224,6 +344,10 @@
             Failed = $failed
             Skipped = $skipped
             Simulated = $simulated
+            FallbackUsed = $fallbackUsed
+            VersionsLost = $fallbackUsed
+            MetadataApplied = $metadataApplied
+            MetadataFailed = $metadataFailed
             Aborted = $false
             Reason = $null
             Duration = $duration

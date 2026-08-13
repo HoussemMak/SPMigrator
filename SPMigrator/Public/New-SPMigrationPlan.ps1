@@ -136,6 +136,22 @@
         # n'est pas branché : une soumission asynchrone ne peut être confirmée, et
         # un défaut à $true faisait rapporter comme migré ce qui n'était que soumis.
         async = $false
+
+        # 'item'   : une unité par fichier et par dossier. Reprise partielle,
+        #            avancement visible, repli par élément. Un travail de copie
+        #            par élément — plus lent, mais reprenable.
+        # 'root'   : une seule unité pour tout le sous-arbre. Le plus rapide,
+        #            mais un échec en fin de course fait tout recommencer.
+        granularity = 'item'
+
+        # Réapplique la métadonnée source après transfert au lieu de la supposer
+        # préservée. Écriture idempotente (SystemUpdate).
+        applyMetadata = $true
+
+        # Repli téléchargement/téléversement si le travail de copie est refusé.
+        # PERD L'HISTORIQUE DES VERSIONS : désactivé par défaut, pour que la
+        # perte soit un choix et non une surprise.
+        allowLocalFallback = $false
     } -Provided (Get-SPMPlanValue $parsed 'options')
 
     $throttle = Merge-SPMPlanSection -Defaults @{

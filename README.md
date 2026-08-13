@@ -231,7 +231,8 @@ se traduire silencieusement par un historique perdu.
 | `Test-SPMigrationPlan` | Validation pré-vol, avec ou sans connexion |
 | `Invoke-SPMigration` | Exécute le plan (`-WhatIf`, `-Resume`, `-Incremental`) |
 | `New-SPSiteInventory` | Inventaire d'évaluation avant migration |
-| `Copy-SPSiteStructure` | Colonnes, types de contenu, listes, vues, navigation |
+| `Copy-SPSiteStructure` | Colonnes, types de contenu, listes, vues, navigation (`-Method Auto`) |
+| `Copy-SPSiteSchema` | Bibliothèques et colonnes, créées une par une — voie de secours |
 | `Copy-SPMigrationPermission` | Permissions uniques + correspondance d'identités |
 | `Get-SPMigrationReport` | Rapport objet + HTML depuis l'état structuré |
 | `Invoke-SPMWithRetry` | Exécute un bloc avec résilience au throttling |
@@ -314,14 +315,10 @@ Deux fichiers, deux rôles distincts :
   vérifient les signatures PnP et les paramètres effectivement transmis, mais aucun n'exécute
   `CreateCopyJobs`. Tant que cette preuve manque, considérez le moteur comme non éprouvé en
   production.
-- **Il n'existe aucun repli si le travail de copie échoue.** `Invoke-SPMigration` délègue tout à
-  `Invoke-SPMCopyJob` ; un refus ou une erreur de l'API fait échouer l'unité, sans téléchargement /
-  téléversement de secours. Un tel repli transfère le contenu mais **perd l'historique des
-  versions** — c'est un arbitrage à poser explicitement, pas un défaut à masquer.
-- **Le moteur n'écrit aucune métadonnée.** Il compte sur les travaux de copie pour préserver dates,
-  auteurs, types de contenu et colonnes métier. C'est vrai des fichiers, pas des dossiers : déposer
-  un fichier dans un dossier ré-estampille ce dossier. Une réapplication explicite après copie
-  reste à porter dans le module.
+- **Le repli local perd l'historique des versions.** `options.allowLocalFallback` autorise un
+  téléchargement/téléversement quand la copie serveur est refusée sur un élément. Seule la version
+  courante arrive alors — c'est une propriété du mécanisme, pas un réglage. Désactivé par défaut,
+  pour que la perte soit un choix.
 - **`options.async` ne confirme rien.** En mode asynchrone, le service accepte le travail sans
   l'avoir exécuté : l'unité est enregistrée `Submitted`, jamais `Completed`, et le bilan la compte
   à part. Le suivi de travail (`Receive-PnPCopyMoveJobStatus`) n'est pas branché — c'est pourquoi
@@ -329,8 +326,12 @@ Deux fichiers, deux rôles distincts :
 - **`options.recurse` ne s'applique qu'aux téléversements depuis un partage.** Une copie
   SharePoint vers SharePoint emporte l'arborescence complète : la récursion est le fait du service.
   `Copy-PnPFolder` refuse d'ailleurs `-Recurse` hors du jeu de paramètres `-LocalPath`.
-- **Une seule unité de travail** est produite pour tout le site quand le plan n'a pas de section
-  `tasks`. `-Resume` ne peut donc rien reprendre partiellement, et l'avancement n'est pas visible.
+- **Le repli `PerLibrary` du schéma ne reprend pas tout.** Il crée les bibliothèques et leurs
+  colonnes — ce sans quoi aucun contenu ne peut atterrir. Navigation, sécurité de site, pages et
+  entrées de sac de propriétés restent à la charge de l'opérateur.
+- **Les principaux système ne se restaurent pas.** « Application SharePoint », `app@sharepoint` et
+  le compte de flux de travail sont générés par le service dans leur tenant d'origine. Leur
+  `Author`/`Editor` est signalé comme non restaurable ; les dates, elles, passent.
 
 ---
 

@@ -112,6 +112,117 @@ function Get-SPMServerRelativePath {
     return [System.Uri]::UnescapeDataString(([System.Uri]$Url).AbsolutePath).TrimEnd('/')
 }
 
+function Get-SPMListTitleForPath {
+    <#
+    .SYNOPSIS
+        Titre de la bibliothèque qui contient un chemin serveur-relatif.
+
+    .DESCRIPTION
+        L'écriture de métadonnée passe par `Set-PnPListItem -List <titre>`, alors
+        que les unités de travail ne portent que des chemins. La correspondance
+        se fait par le dossier racine de chaque liste, le plus long préfixe
+        gagnant — sans quoi une bibliothèque « Documents » capterait les chemins
+        de « Documents partages ».
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][string]$ServerRelativeUrl,
+        [Parameter(Mandatory)]$Connection
+    )
+
+    $lists = @(Invoke-SPMWithRetry -Operation 'lists/resolve' -PassThruErrors -ScriptBlock {
+            Get-PnPList -Includes RootFolder -Connection $Connection -ErrorAction Stop
+        })
+
+    $best = $null
+    $bestLength = -1
+    foreach ($list in $lists) {
+        if (-not $list.RootFolder) { continue }
+        $root = "$($list.RootFolder.ServerRelativeUrl)".TrimEnd('/')
+        if (-not $root) { continue }
+
+        if ($ServerRelativeUrl.StartsWith("$root/", [StringComparison]::OrdinalIgnoreCase) -or
+            $ServerRelativeUrl.Equals($root, [StringComparison]::OrdinalIgnoreCase)) {
+            if ($root.Length -gt $bestLength) { $bestLength = $root.Length; $best = $list.Title }
+        }
+    }
+    return $best
+}
+
+function Expand-SPMWorkUnit {
+    <#
+    .SYNOPSIS
+        Éclate une unité récursive en une unité par élément.
+
+    .DESCRIPTION
+        Sans cet éclatement, tout un site tient dans UNE unité de travail :
+        une seule clé d'état, un seul Completed ou Failed. `-Resume` ne peut
+        alors rien reprendre partiellement, le mode incrémental ne compare rien,
+        et l'avancement est invisible jusqu'à la fin.
+
+        Le prix est réel — un travail de copie par élément au lieu d'un seul —
+        et c'est pourquoi le choix reste explicite (`options.granularity`).
+
+        ORDRE : les dossiers précèdent leur contenu, tel que l'énumération les
+        rend. La métadonnée des dossiers, elle, doit être appliquée APRÈS leur
+        contenu ; l'appelant parcourt donc les unités à l'envers pour cette phase.
+
+    .OUTPUTS
+        Unités { Kind, Source, SourceUrl, LocalPath, Target, Signature, Relative }.
+        Pour un FICHIER, Target est le DOSSIER de destination (règle 1 de Transfer.ps1).
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][pscustomobject]$Unit,
+        [Parameter(Mandatory)]$Connection,
+        [int]$MaxDepth = 0
+    )
+
+    if (-not $Unit.SourceUrl) { return , @($Unit) }
+
+    $srcBase = "$($Unit.SourceUrl)".TrimEnd('/')
+    $dstBase = "$($Unit.Target)".TrimEnd('/')
+
+    $items = @(Get-SPMFolderInventory -FolderUrl $srcBase -Connection $Connection -MaxDepth $MaxDepth)
+
+    $units = foreach ($item in $items) {
+        $absolu = "$($item.ServerRelativeUrl)".TrimEnd('/')
+        if (-not $absolu.StartsWith($srcBase, [StringComparison]::OrdinalIgnoreCase)) { continue }
+
+        $relatif = $absolu.Substring($srcBase.Length).Trim('/')
+        if (-not $relatif) { continue }
+
+        if ($item.IsFolder) {
+            [pscustomobject]@{
+                Kind = 'Folder'
+                Source = $absolu
+                SourceUrl = $absolu
+                LocalPath = $null
+                Target = "$dstBase/$relatif"
+                Signature = $null
+                Relative = $relatif
+            }
+        }
+        else {
+            # Le parent, jamais le fichier : -TargetUrl désigne un dossier.
+            $parent = if ($relatif.Contains('/')) { $relatif.Substring(0, $relatif.LastIndexOf('/')) } else { '' }
+            [pscustomobject]@{
+                Kind = 'File'
+                Source = $absolu
+                SourceUrl = $absolu
+                LocalPath = $null
+                Target = if ($parent) { "$dstBase/$parent" } else { $dstBase }
+                Signature = Get-SPMTransferSignature -SizeBytes $item.SizeBytes -LastModified $item.LastModified
+                Relative = $relatif
+            }
+        }
+    }
+
+    return @($units)
+}
+
 function Build-SPMWorkUnit {
     <#
     .SYNOPSIS

@@ -33,9 +33,38 @@ n'était couvert par un test : c'est pourquoi ils coexistaient avec une suite ve
   produit maintenant une erreur, et un pré-vol ne conclut plus `Ok` sur un inventaire tronqué ni
   sur zéro élément inspecté.
 
+### Ajouté — ce que le moteur ne savait pas faire
+
+Quatre briques éprouvées sur le terrain, jusque-là présentes seulement dans des scripts hors dépôt.
+
+- **`Copy-SPSiteSchema`** (nouvelle commande publique) — crée les bibliothèques et recopie leurs
+  colonnes une par une, par schéma XML. Voie de secours indispensable : `Invoke-PnPSiteTemplate`
+  tente des opérations de niveau locataire et échoue en « Access denied » sur un compte pourtant
+  administrateur des deux sites. `Copy-SPSiteStructure -Method Auto` y bascule automatiquement.
+  `-MatchUrl` recrée la bibliothèque à l'URL de la source : « Admin » peut vivre à
+  `/Documents partages`, et sans cela les liens directs ne suivent pas.
+- **Application de la métadonnée** (`options.applyMetadata`, vrai par défaut) — colonnes métier,
+  type de contenu, dates et auteurs sont désormais **écrits**, plus supposés préservés. Écriture
+  idempotente en `SystemUpdate`, avec **repli champ par champ** : un principal irrésolvable ne fait
+  plus échouer les dates qui, elles, seraient passées.
+- **Ordre dossier-après-contenu** — déposer un fichier dans un dossier met à jour le `Modified` et
+  le « Modifié par » de ce dossier. La métadonnée s'applique donc dans une passe séparée, parcourue
+  **à l'envers**, du plus profond au plus haut.
+- **Classification des principaux** (`Get-SPMPrincipalClass`) — User / Group / **System**.
+  « Application SharePoint », `app@sharepoint` et le compte de flux de travail sont générés par le
+  service dans leur tenant : ils sont signalés non restaurables au lieu de partir à l'écriture et
+  d'emporter les trois autres champs d'authorship avec eux.
+- **Une unité de travail par élément** (`options.granularity`, `item` par défaut) — `-Resume`
+  reprend enfin partiellement, le mode incrémental a une signature à comparer, et l'avancement
+  devient visible. `root` conserve l'ancien comportement, plus rapide mais tout-ou-rien.
+- **Repli à deux niveaux** (`options.allowLocalFallback`, faux par défaut) — bascule
+  téléchargement/téléversement **par élément**, jamais pour toute l'exécution : un fichier
+  verrouillé ne doit pas faire perdre l'historique de tous les autres. La perte de versions est
+  journalisée par élément et comptée dans le bilan.
+
 ### Ajouté — tests du chemin d'exécution
 
-48 tests neufs, aucun ne touchant un tenant (149 au total, contre 101).
+89 tests neufs, aucun ne touchant un tenant (190 au total, contre 101).
 
 - `Tests/Contract/PnPSignature.Tests.ps1` — les règles d'appel de PnP deviennent des assertions
   exécutables : absence de `SupportsShouldProcess`, présence de `-Force`, `-Recurse` réservé aux
@@ -43,8 +72,12 @@ n'était couvert par un test : c'est pourquoi ils coexistaient avec une suite ve
 - `Tests/Transfer.Tests.ps1` — vérifie les **paramètres effectivement transmis** aux cmdlets, les
   deux jeux de `Copy-PnPFolder`, la préparation de la cible et la distinction dossier vide /
   dossier illisible.
-- `Tests/WorkUnit.Tests.ps1` — décodage des chemins (espaces, accents, apostrophes) et valeurs par
-  défaut du plan qui engagent le résultat.
+- `Tests/WorkUnit.Tests.ps1` — décodage des chemins (espaces, accents, apostrophes), éclatement en
+  unités (la cible d'un fichier est son dossier parent, les parents précèdent leurs enfants) et
+  valeurs par défaut du plan qui engagent le résultat.
+- `Tests/Metadata.Tests.ps1` — classification des principaux, conversion des valeurs de champ, et
+  le repli champ par champ vérifié sur le cas exact du terrain : deux dates survivent à un auteur
+  irrésolvable.
 
 ### Ajouté
 

@@ -98,22 +98,23 @@ function Get-SPMEnumerationFailure {
     return @($script:SPMEnumerationFailures)
 }
 
-function Resolve-SPMTargetFolder {
+function Get-SPMSiteRelativePath {
     <#
     .SYNOPSIS
-        Crée le dossier de destination s'il n'existe pas (règle 2).
+        Convertit un chemin serveur-relatif en chemin SITE-relatif.
 
     .DESCRIPTION
-        `Resolve-PnPFolder` attend un chemin SITE-relatif, alors que les unités
-        de travail portent du serveur-relatif. La racine du web est donc retirée
-        du chemin, puis mise en cache : une migration crée des centaines de
-        dossiers dans le même site, et interroger le web à chaque fois serait
-        un aller-retour gratuit.
+        `Resolve-PnPFolder`, `Get-PnPFolderItem` et `Add-PnPFile` attendent tous
+        du site-relatif (« Documents/2026 »), alors que les unités de travail
+        portent du serveur-relatif (« /sites/X/Documents/2026 »). Aucune de ces
+        cmdlets ne lève d'erreur sur la mauvaise forme : elles retournent
+        simplement zéro élément, ou créent au mauvais endroit.
 
-        Idempotent : `Resolve-PnPFolder` sur un dossier existant le retourne
-        sans rien modifier.
+        La racine du web est mise en cache : une migration touche des milliers
+        d'éléments dans le même site.
     #>
     [CmdletBinding()]
+    [OutputType([string])]
     param(
         [Parameter(Mandatory)][string]$ServerRelativeUrl,
         [Parameter(Mandatory)]$Connection
@@ -124,7 +125,7 @@ function Resolve-SPMTargetFolder {
     $key = if ($Connection.PSObject.Properties['Url']) { "$($Connection.Url)" } else { "$Connection" }
 
     if (-not $script:SPMWebRoots.ContainsKey($key)) {
-        $web = Invoke-SPMWithRetry -Operation 'web/dst' -ScriptBlock {
+        $web = Invoke-SPMWithRetry -Operation 'web/root' -ScriptBlock {
             Get-PnPWeb -Connection $Connection -ErrorAction Stop
         }
         $script:SPMWebRoots[$key] = $web.ServerRelativeUrl.TrimEnd('/')
@@ -132,10 +133,28 @@ function Resolve-SPMTargetFolder {
     $webRoot = $script:SPMWebRoots[$key]
 
     $siteRelative = $ServerRelativeUrl
-    if ($siteRelative.StartsWith($webRoot, [StringComparison]::OrdinalIgnoreCase)) {
+    if ($webRoot -and $siteRelative.StartsWith($webRoot, [StringComparison]::OrdinalIgnoreCase)) {
         $siteRelative = $siteRelative.Substring($webRoot.Length)
     }
-    $siteRelative = $siteRelative.Trim('/')
+    return $siteRelative.Trim('/')
+}
+
+function Resolve-SPMTargetFolder {
+    <#
+    .SYNOPSIS
+        Crée le dossier de destination s'il n'existe pas (règle 2).
+
+    .DESCRIPTION
+        Idempotent : `Resolve-PnPFolder` sur un dossier existant le retourne
+        sans rien modifier.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ServerRelativeUrl,
+        [Parameter(Mandatory)]$Connection
+    )
+
+    $siteRelative = Get-SPMSiteRelativePath -ServerRelativeUrl $ServerRelativeUrl -Connection $Connection
 
     # Chemin vide : la cible est la racine du site, rien à créer.
     if (-not $siteRelative) { return }
@@ -314,6 +333,77 @@ function Invoke-SPMCopyJob {
             Target = $TargetUrl
             Error = $_.Exception.Message
         }
+    }
+}
+
+function Invoke-SPMLocalTransfer {
+    <#
+    .SYNOPSIS
+        Repli : télécharge le fichier puis le téléverse. NIVEAU 2.
+
+    .DESCRIPTION
+        À n'employer que si le travail de copie serveur est indisponible. Ce que
+        ce repli coûte, dit sans détour :
+
+          * l'HISTORIQUE DES VERSIONS n'est pas transféré — seule la version
+            courante arrive. Ce n'est pas un réglage, c'est une propriété du
+            mécanisme : un téléversement crée une version 1.0, point ;
+          * le contenu transite par le poste d'exécution, ce qui plafonne le
+            débit et consomme de la bande passante ;
+          * dates et auteurs doivent être réappliqués explicitement après coup
+            (voir Set-SPMItemMetadata).
+
+        Il est donc réservé aux tenants où l'API de travaux de copie est refusée,
+        et le mécanisme employé est rapporté PAR UNITÉ — jamais supposé.
+
+    .OUTPUTS
+        Objet { Success, Error, Mechanism }.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$SourceUrl,
+        [Parameter(Mandatory)][string]$TargetFolderServerRelative,
+        [Parameter(Mandatory)]$SourceConnection,
+        [Parameter(Mandatory)]$DestinationConnection
+    )
+
+    $name = Split-Path -Leaf $SourceUrl
+
+    if (-not $PSCmdlet.ShouldProcess("$SourceUrl -> $TargetFolderServerRelative", 'Copier (repli local)')) {
+        return [pscustomobject]@{ Success = $true; Error = $null; Mechanism = 'local (simulé)' }
+    }
+
+    $temp = Join-Path ([System.IO.Path]::GetTempPath()) "spm-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+    New-Item -ItemType Directory -Path $temp -Force | Out-Null
+
+    try {
+        Invoke-SPMWithRetry -Operation 'Get-PnPFile/fallback' -ScriptBlock {
+            Get-PnPFile -Url $SourceUrl -Path $temp -Filename $name -AsFile -Force `
+                -Connection $SourceConnection -ErrorAction Stop
+        } | Out-Null
+
+        # Add-PnPFile attend un dossier SITE-relatif, comme Resolve-PnPFolder.
+        $siteRelative = Get-SPMSiteRelativePath -ServerRelativeUrl $TargetFolderServerRelative `
+            -Connection $DestinationConnection
+
+        $localPath = Join-Path $temp $name
+        Invoke-SPMWithRetry -Operation 'Add-PnPFile/fallback' -ScriptBlock {
+            Add-PnPFile -Path $localPath -Folder $siteRelative `
+                -Connection $DestinationConnection -ErrorAction Stop
+        } | Out-Null
+
+        return [pscustomobject]@{ Success = $true; Error = $null; Mechanism = 'local' }
+    }
+    catch {
+        return [pscustomobject]@{
+            Success = $false
+            Error = ($_.Exception.Message -split [char]10)[0]
+            Mechanism = 'local'
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 

@@ -411,10 +411,33 @@ function Invoke-CopyStructure {
     $src = Read-Text -Prompt 'Site source' -Default ($script:Plan ? $script:Plan.Source.Url : $null)
     if (-not $src) { return }
     $dst = Read-Text -Prompt 'Site destination'
-    $tpl = Read-Text -Prompt 'Fichier de modele (.xml)' -Default './modele-site.xml'
+    if (-not $dst) { return }
 
-    $splat = @{ SourceSiteUrl = $src; TemplatePath = $tpl }
-    if ($dst) { $splat.TargetSiteUrl = $dst }
+    Write-Host ''
+    Write-Host '  Methode :' -ForegroundColor $script:Palette.Discret
+    Write-Host '    Auto        modele PnP, repli bibliotheque par bibliotheque si refus'
+    Write-Host '    PerLibrary  creation directe seulement (bibliotheques et colonnes)'
+    Write-Host '    Template    modele PnP seul, echoue si le service refuse'
+    Write-Host ''
+    $methode = Read-Text -Prompt 'Methode' -Default 'Auto'
+
+    if ($methode -eq 'PerLibrary') {
+        # Pas de modele a extraire : la voie directe n'en a pas besoin.
+        $splat = @{ SourceSiteUrl = $src; TargetSiteUrl = $dst }
+        if ($ClientId) { $splat.ClientId = $ClientId }
+        if (Read-Flag -Prompt 'Reprendre aussi l URL d origine des bibliotheques') {
+            $splat.MatchUrl = $true
+        }
+        $r = Copy-SPSiteSchema @splat -Confirm:$false
+        Write-Host ''
+        $r | Format-List | Out-String -Width 110 | Write-Host
+        return
+    }
+
+    $tpl = Read-Text -Prompt 'Fichier de modele (.xml)' -Default (
+        Join-Path $script:LogDir 'modele-site.xml')
+
+    $splat = @{ SourceSiteUrl = $src; TargetSiteUrl = $dst; TemplatePath = $tpl; Method = $methode }
     if ($ClientId) { $splat.ClientId = $ClientId }
 
     $r = Copy-SPSiteStructure @splat -Confirm:$false

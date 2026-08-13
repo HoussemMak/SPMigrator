@@ -125,12 +125,17 @@ function Resolve-SPMIdentity {
         fin d'exécution : une permission silencieusement perdue est pire qu'une
         permission refusée bruyamment.
     #>
+    # (voir Get-SPMPrincipalClass plus bas pour le traitement des principaux système)
     [CmdletBinding()]
     [OutputType([string])]
     param(
         [Parameter(Mandatory)][AllowEmptyString()][string]$LoginName,
         [switch]$RequireMapping
     )
+
+    # Un principal système ne se transporte pas : le service en génère un
+    # localement, il n'a pas d'existence hors de son tenant d'origine.
+    if ((Get-SPMPrincipalClass -Principal $LoginName) -eq 'System') { return $null }
 
     $key = ConvertTo-SPMLoginName -LoginName $LoginName
     if (-not $key) { return $null }
@@ -170,4 +175,65 @@ function Clear-SPMIdentityMap {
     param()
     $script:SPMIdentityMap = @{}
     $script:SPMIdentityUnmapped.Clear()
+}
+
+function Get-SPMPrincipalClass {
+    <#
+    .SYNOPSIS
+        Classe un principal : User, Group ou System.
+
+    .DESCRIPTION
+        La distinction n'est pas cosmétique. Un principal SYSTÈME — « Application
+        SharePoint », app@sharepoint, le compte de flux de travail — est généré
+        par le service dans son propre tenant. Il n'a pas d'existence à
+        destination, et toute tentative de l'écrire comme Author ou Editor échoue.
+
+        Sans cette classification, un tel principal partait à l'écriture avec les
+        trois autres champs d'authorship et les faisait tous échouer : les dates
+        d'origine étaient perdues à cause d'un auteur qui n'aurait de toute façon
+        jamais pu être restauré.
+
+        Accepte une chaîne (nom de connexion) ou un objet de champ utilisateur.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowNull()]$Principal)
+
+    if ($null -eq $Principal) { return 'Unknown' }
+
+    # Rassembler les représentations disponibles sans supposer laquelle existe :
+    # StrictMode fait échouer l'accès à une propriété absente.
+    $texte = if ($Principal -is [string]) { $Principal }
+    else {
+        $p = $Principal.PSObject.Properties
+        @(
+            if ($p['LoginName']) { $Principal.LoginName }
+            if ($p['Email']) { $Principal.Email }
+            if ($p['LookupValue']) { $Principal.LookupValue }
+            if ($p['Title']) { $Principal.Title }
+        ) -join ' '
+    }
+
+    if ([string]::IsNullOrWhiteSpace($texte)) { return 'Unknown' }
+
+    # Principaux générés par le service, en anglais et en français.
+    $motifsSysteme = @(
+        'app@sharepoint'
+        'SHAREPOINT\\system'
+        'Application SharePoint'
+        'SharePoint App'
+        'System Account'
+        'Compte système'
+        'spocrwl'                       # crawler de recherche
+        'c:0\(\.s\|true'                # « Tout le monde », principal spécial
+        'Workflow on behalf'
+    )
+    foreach ($motif in $motifsSysteme) {
+        if ($texte -match $motif) { return 'System' }
+    }
+
+    # Revendication de groupe : c:0t.c, c:0o.c (groupe M365), c:0-.f (rôle fédéré).
+    if ($texte -match '^c:0[to\-]\.') { return 'Group' }
+
+    return 'User'
 }

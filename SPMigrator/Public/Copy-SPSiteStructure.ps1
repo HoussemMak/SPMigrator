@@ -52,6 +52,15 @@
         [string[]]$Handlers = @('Fields', 'ContentTypes', 'Lists', 'Navigation'),
 
         [switch]$ReuseExistingTemplate,
+
+        # Auto : tente le modèle, et bascule sur la création bibliothèque par
+        # bibliothèque si le service refuse. Invoke-PnPSiteTemplate tente des
+        # opérations de niveau LOCATAIRE et échoue en « Access denied » sur un
+        # compte pourtant administrateur des deux sites — sans repli, tout le
+        # reste de la migration devient sans objet.
+        [ValidateSet('Auto', 'Template', 'PerLibrary')]
+        [string]$Method = 'Auto',
+
         [string]$ClientId = $env:SPM_CLIENT_ID,
         [string]$Tenant = $env:SPM_TENANT,
         [string]$Thumbprint = $env:SPM_CERT_THUMBPRINT
@@ -114,19 +123,59 @@
 
     $dstConn = Connect-SPMSite @connectSplat -Url $TargetSiteUrl
 
-    Write-SPMLog -Level INFO -Operation 'Structure' -Message "Application du modèle sur $TargetSiteUrl"
+    $schemaResult = $null
+    $methodUsed = $Method
 
-    Invoke-SPMWithRetry -Operation 'Invoke-PnPSiteTemplate' -ScriptBlock {
-        Invoke-PnPSiteTemplate -Path $TemplatePath -Handlers $Handlers `
-            -Connection $dstConn -ErrorAction Stop
-    } | Out-Null
+    if ($Method -ne 'PerLibrary') {
+        Write-SPMLog -Level INFO -Operation 'Structure' -Message "Application du modèle sur $TargetSiteUrl"
 
-    Write-SPMLog -Level SUCCESS -Operation 'Structure' -Message "Structure appliquée sur $TargetSiteUrl"
+        try {
+            Invoke-SPMWithRetry -Operation 'Invoke-PnPSiteTemplate' -ScriptBlock {
+                Invoke-PnPSiteTemplate -Path $TemplatePath -Handlers $Handlers `
+                    -Connection $dstConn -ErrorAction Stop
+            } | Out-Null
+
+            $methodUsed = 'Template'
+            Write-SPMLog -Level SUCCESS -Operation 'Structure' -Message "Structure appliquée sur $TargetSiteUrl"
+        }
+        catch {
+            $message = ($_.Exception.Message -split [char]10)[0]
+
+            if ($Method -eq 'Template') { throw }
+
+            Write-SPMLog -Level WARNING -Operation 'Structure' -Message (
+                "Provisionnement refusé, bascule sur la création bibliothèque par bibliothèque : $message"
+            )
+            $methodUsed = 'PerLibrary'
+        }
+    }
+
+    if ($methodUsed -eq 'PerLibrary') {
+        # Le repli ne couvre PAS ce que couvre un modèle : navigation, sécurité,
+        # pages, entrées de sac de propriétés restent à la charge de l'opérateur.
+        # Il couvre ce sans quoi aucun contenu ne peut atterrir : les
+        # bibliothèques et leurs colonnes.
+        Write-SPMLog -Level WARNING -Operation 'Structure' -Message (
+            'Repli PerLibrary : bibliothèques et colonnes seulement. ' +
+            'Navigation, sécurité et pages ne sont PAS reprises.'
+        )
+
+        $schemaSplat = @{
+            SourceSiteUrl = $SourceSiteUrl
+            TargetSiteUrl = $TargetSiteUrl
+            ClientId = $ClientId
+        }
+        if ($Thumbprint) { $schemaSplat.Thumbprint = $Thumbprint; $schemaSplat.Tenant = $Tenant }
+
+        $schemaResult = Copy-SPSiteSchema @schemaSplat
+    }
 
     [pscustomobject]@{
         Extracted    = $extracted
         Applied      = $true
         Simulated    = $false
+        Method       = $methodUsed
+        Schema       = $schemaResult
         TemplatePath = (Resolve-Path $TemplatePath).Path
         Handlers     = $Handlers
         Target       = $TargetSiteUrl
