@@ -33,13 +33,59 @@
 param(
     [string]$Path = (Split-Path $PSScriptRoot -Parent),
     [switch]$Fix,
-    [switch]$Quiet
+    [switch]$Quiet,
+
+    # Interne : empêche la relance en processus enfant de se relancer elle-même.
+    [switch]$NoRelaunch
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-Import-Module PSScriptAnalyzer -ErrorAction Stop
+# ---------------------------------------------------------------------------
+# PSScriptAnalyzer expose des cmdlets portées par une assembly .NET. Quand un
+# hôte a déjà chargé cette assembly depuis un autre emplacement — le terminal
+# intégré de VS Code le fait, son extension PowerShell embarquant sa propre
+# copie — .NET refuse d'en charger une seconde du même nom, et Import-Module
+# échoue :
+#
+#   Could not load file or assembly 'Microsoft.Windows.PowerShell.ScriptAnalyzer'
+#   Assembly with same name is already loaded
+#
+# Le module devient alors inutilisable DANS CETTE SESSION, quelle que soit la
+# version installée. Un processus enfant, lui, part d'une table d'assemblys
+# vierge. On relance donc l'analyse dedans plutôt que d'exiger de l'opérateur
+# qu'il change de terminal.
+# ---------------------------------------------------------------------------
+if (-not (Get-Command Invoke-ScriptAnalyzer -ErrorAction SilentlyContinue)) {
+    try {
+        Import-Module PSScriptAnalyzer -ErrorAction Stop
+    }
+    catch {
+        # L'échec n'est pas fatal ici : le bloc suivant décide de relancer dans
+        # un processus neuf. On garde la cause pour -Verbose.
+        Write-Verbose "Import de PSScriptAnalyzer refusé : $($_.Exception.Message)"
+    }
+}
+
+if (-not (Get-Command Invoke-ScriptAnalyzer -ErrorAction SilentlyContinue)) {
+    if ($NoRelaunch) {
+        throw "PSScriptAnalyzer est introuvable. Installez-le : Install-Module PSScriptAnalyzer -Scope CurrentUser"
+    }
+
+    if (-not $Quiet) {
+        Write-Host 'PSScriptAnalyzer inutilisable dans cette session (assembly deja chargee par l hote).' -ForegroundColor Yellow
+        Write-Host 'Relance de l analyse dans un processus neuf.' -ForegroundColor Yellow
+    }
+
+    $pwsh = (Get-Process -Id $PID).Path
+    $arguments = @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath, '-Path', $Path, '-NoRelaunch')
+    if ($Fix) { $arguments += '-Fix' }
+    if ($Quiet) { $arguments += '-Quiet' }
+
+    & $pwsh @arguments
+    exit $LASTEXITCODE
+}
 
 Push-Location $Path
 try {
