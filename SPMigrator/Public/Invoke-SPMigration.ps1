@@ -92,9 +92,14 @@
         }
 
         $stateInfo = Initialize-SPMState -Path $StatePath -Fresh:(-not $Resume)
+        $journal = (Get-SPMConfiguration).LogPath
         Write-SPMLog -Level INFO -Operation 'Migration' -Message (
-            "Démarrage de '$($Plan.Name)' — état : $StatePath ($($stateInfo.Completed)/$($stateInfo.Units) déjà terminées)"
+            "Démarrage de '$($Plan.Name)' — état : $StatePath ($($stateInfo.Completed)/$($stateInfo.Units) déjà terminées)" +
+            $(if ($journal) { " — journal : $journal" })
         )
+        # Le chemin du journal s'affiche aussi à l'écran : quand un appelant en a
+        # déjà configuré un, le nôtre n'est pas là où on le cherche.
+        if ($journal) { Write-Host "  Journal : $journal" -ForegroundColor DarkGray }
 
         $useIncremental = $Incremental -or [bool]$Plan.Options.incremental
 
@@ -213,6 +218,34 @@
             }
 
             Write-SPMStateRecord -Key $key -Status Running -SourceUrl $unit.Source -TargetUrl $unit.Target
+
+            # ---------------------------------------- dossier en granularité item
+            # Un travail de copie sur un DOSSIER emporte tout son sous-arbre :
+            # le service est récursif par nature. Comme la granularité « item »
+            # émet aussi une unité par fichier, chaque fichier était copié deux
+            # fois — d'où 180 éléments à destination pour 63 à la source.
+            #
+            # En granularité « item », un dossier se contente donc d'exister.
+            # Ses fichiers sont copiés un à un, ce qui préserve la reprise
+            # partielle et l'avancement, sans doubler quoi que ce soit.
+            if ($unit.Kind -eq 'Folder' -and "$($Plan.Options.granularity)" -eq 'item' -and $destConnection) {
+                try {
+                    if ($PSCmdlet.ShouldProcess($unit.Target, 'Créer le dossier')) {
+                        Resolve-SPMTargetFolder -ServerRelativeUrl $unit.Target -Connection $destConnection
+                        $succeeded++
+                        $migrees.Add($unit)
+                        Write-SPMStateRecord -Key $key -Status Completed -SourceUrl $unit.Source `
+                            -TargetUrl $unit.Target -SourceSignature $unit.Signature
+                    }
+                    else { $simulated++ }
+                }
+                catch {
+                    $failed++
+                    Write-SPMStateRecord -Key $key -Status Failed -SourceUrl $unit.Source `
+                        -TargetUrl $unit.Target -Error ($_.Exception.Message -split [char]10)[0]
+                }
+                continue
+            }
 
             $result = Invoke-SPMCopyJob `
                 -SourceUrl $unit.SourceUrl `

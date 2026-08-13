@@ -257,7 +257,7 @@ Describe 'Set-SPMValueSet — repli champ par champ' {
         Should -Invoke Set-PnPListItem -ModuleName SPMigrator -Times 0
     }
 
-    It 'écrit toujours en SystemUpdate, pour ne pas créer de version' {
+    It 'écrit les colonnes métier en SystemUpdate, pour ne pas créer de version' {
         Mock -ModuleName SPMigrator Set-PnPListItem { }
 
         & $script:Module { param($c)
@@ -266,5 +266,62 @@ Describe 'Set-SPMValueSet — repli champ par champ' {
 
         Should -Invoke Set-PnPListItem -ModuleName SPMigrator -Times 1 -Exactly `
             -ParameterFilter { "$UpdateType" -eq 'SystemUpdate' }
+    }
+
+    It 'écrit l''authorship en UpdateOverwriteVersion, jamais en SystemUpdate' {
+        # SystemUpdate a pour rôle de PROTÉGER Modified et Editor : lui demander
+        # de les écrire, c'est lui demander l'inverse de sa garantie. Mesuré sur
+        # 63 éléments d'un tenant réel — Modified refusé 63 fois, Created 63
+        # fois, en silence, l'écriture rapportant un succès.
+        Mock -ModuleName SPMigrator Set-PnPListItem { }
+
+        & $script:Module { param($c)
+            Set-SPMValueSet -LibraryTitle 'Docs' -ItemId 1 -Connection $c -Operation 'authorship' `
+                -UpdateType UpdateOverwriteVersion -Values @{ Modified = '2024-01-01T00:00:00Z' }
+        } $script:FakeConn | Out-Null
+
+        Should -Invoke Set-PnPListItem -ModuleName SPMigrator -Times 1 -Exactly `
+            -ParameterFilter { "$UpdateType" -eq 'UpdateOverwriteVersion' }
+    }
+}
+
+Describe 'Set-SPMItemMetadata — le mode d''écriture dépend de ce qu''on écrit' {
+
+    BeforeEach {
+        Mock -ModuleName SPMigrator Get-PnPField { @() }
+        Mock -ModuleName SPMigrator Get-PnPListItem {
+            [pscustomobject]@{ FieldValues = @{
+                    Created = [datetime]'2024-05-12T14:30:00Z'
+                    Modified = [datetime]'2024-05-12T14:30:00Z'
+                }
+            }
+        }
+        Mock -ModuleName SPMigrator Set-PnPListItem { }
+    }
+
+    It 'passe l''authorship en UpdateOverwriteVersion' {
+        & $script:Module { param($c)
+            $src = [pscustomobject]@{ FieldValues = @{
+                    Created = [datetime]'2024-05-12T14:30:00Z'
+                    Modified = [datetime]'2024-05-12T14:30:00Z'
+                }
+            }
+            $dst = [pscustomobject]@{ Id = 7 }
+            Set-SPMItemMetadata -SourceItem $src -TargetItem $dst -LibraryTitle 'Docs' -Connection $c
+        } $script:FakeConn | Out-Null
+
+        Should -Invoke Set-PnPListItem -ModuleName SPMigrator -Times 1 -Exactly `
+            -ParameterFilter { "$UpdateType" -eq 'UpdateOverwriteVersion' }
+    }
+
+    It 'rapporte « vérifiée » seulement après relecture concordante' {
+        $r = & $script:Module { param($c)
+            $src = [pscustomobject]@{ FieldValues = @{ Created = [datetime]'2024-05-12T14:30:00Z' } }
+            $dst = [pscustomobject]@{ Id = 7 }
+            Set-SPMItemMetadata -SourceItem $src -TargetItem $dst -LibraryTitle 'Docs' -Connection $c
+        } $script:FakeConn
+
+        $r.Authorship | Should -Be 'restaurée (verifiée)'
+        @($r.FailedFields).Count | Should -Be 0
     }
 }

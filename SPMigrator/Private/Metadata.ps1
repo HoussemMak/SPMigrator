@@ -205,7 +205,18 @@ function Set-SPMValueSet {
         [Parameter(Mandatory)]$ItemId,
         [Parameter(Mandatory)][hashtable]$Values,
         [Parameter(Mandatory)]$Connection,
-        [string]$Operation = 'metadata'
+        [string]$Operation = 'metadata',
+
+        # SystemUpdate pour les colonnes métier : il écrit sans créer de version
+        # NI toucher Modified/Editor — exactement ce qu'on veut d'une colonne.
+        #
+        # UpdateOverwriteVersion pour l'authorship, et c'est indispensable :
+        # SystemUpdate a pour rôle de PROTÉGER Modified et Editor. Lui demander
+        # de les écrire, c'est lui demander l'inverse de sa garantie. Mesuré sur
+        # 63 éléments : Modified refusé 63 fois, Created 63 fois, en silence, et
+        # l'écriture rapportait un succès.
+        [ValidateSet('SystemUpdate', 'UpdateOverwriteVersion', 'Update')]
+        [string]$UpdateType = 'SystemUpdate'
     )
 
     if (-not $Values.Count) { return @() }
@@ -213,7 +224,7 @@ function Set-SPMValueSet {
     try {
         Invoke-SPMWithRetry -Operation "Set-PnPListItem/$Operation" -MaxRetries 1 -ScriptBlock {
             Set-PnPListItem -List $LibraryTitle -Identity $ItemId -Values $Values `
-                -UpdateType SystemUpdate -Connection $Connection -ErrorAction Stop
+                -UpdateType $UpdateType -Connection $Connection -ErrorAction Stop
         } | Out-Null
         return @()
     }
@@ -229,7 +240,7 @@ function Set-SPMValueSet {
         try {
             Invoke-SPMWithRetry -Operation "Set-PnPListItem/$Operation/$key" -MaxRetries 1 -ScriptBlock {
                 Set-PnPListItem -List $LibraryTitle -Identity $ItemId -Values $single `
-                    -UpdateType SystemUpdate -Connection $Connection -ErrorAction Stop
+                    -UpdateType $UpdateType -Connection $Connection -ErrorAction Stop
             } | Out-Null
         }
         catch {
@@ -405,7 +416,8 @@ function Set-SPMItemMetadata {
 
         if ($auth.Count) {
             $failed = @(Set-SPMValueSet -LibraryTitle $LibraryTitle -ItemId $TargetItem.Id `
-                    -Values $auth -Connection $Connection -Operation 'authorship')
+                    -Values $auth -Connection $Connection -Operation 'authorship' `
+                    -UpdateType UpdateOverwriteVersion)
 
             # RELECTURE. Une écriture acceptée n'est pas une écriture prise en
             # compte : SharePoint retourne un succès sur une date qu'il n'a pas
