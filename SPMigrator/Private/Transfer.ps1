@@ -81,6 +81,24 @@ $script:SPMWebRoots = [System.Collections.Generic.Dictionary[string, string]]::n
 # sous-arbre illisible ne doit jamais passer pour un sous-arbre vide.
 $script:SPMEnumerationFailures = [System.Collections.Generic.List[object]]::new()
 
+# ---------------------------------------------------------------------------
+# Dossiers que SharePoint gère lui-même. Ils ne contiennent pas de contenu
+# utilisateur et NE DOIVENT PAS être migrés :
+#
+#   Forms         pages de formulaire de la bibliothèque (AllItems.aspx,
+#                 DispForm.aspx…). Elles sont recréées avec la bibliothèque à
+#                 destination, et le service REFUSE de les copier — « Accès
+#                 refusé », qu'on prend alors pour un bridage de l'API.
+#   _vti_history  versions archivées, accessibles par Get-PnPFileVersion
+#   _catalogs,
+#   _private,
+#   _vti_pvt      plomberie de site
+#
+# Sans ce filtre, une bibliothèque type apporte huit fichiers parasites, fausse
+# tous les compteurs, et fait échouer la première copie sur une page système.
+# ---------------------------------------------------------------------------
+$script:SPMSystemFolder = @('Forms', '_catalogs', '_private', '_vti_pvt', '_vti_history', '_vti_cnf')
+
 function Clear-SPMEnumerationFailure {
     [CmdletBinding()]
     param()
@@ -476,6 +494,12 @@ function Get-SPMFolderInventory {
         ($item.PSObject.Properties['TypedObject'] -and "$($item.TypedObject)" -match 'Folder')
 
         $name = $item.Name
+
+        # Dossier système : ni rendu, ni parcouru. Voir $script:SPMSystemFolder.
+        if ($isFolder -and $name -in $script:SPMSystemFolder) {
+            Write-SPMLog -Level DEBUG -Operation 'Inventory' -Message "Dossier système ignoré : $($item.ServerRelativeUrl)"
+            continue
+        }
         $size = 0
         $modified = [datetime]::MinValue
 

@@ -132,14 +132,13 @@ function Get-SPMListTitleForPath {
     )
 
     $lists = @(Invoke-SPMWithRetry -Operation 'lists/resolve' -PassThruErrors -ScriptBlock {
-            Get-PnPList -Includes RootFolder -Connection $Connection -ErrorAction Stop
+            Get-PnPList -Includes RootFolder, DefaultViewUrl -Connection $Connection -ErrorAction Stop
         })
 
     $best = $null
     $bestLength = -1
     foreach ($list in $lists) {
-        if (-not $list.RootFolder) { continue }
-        $root = "$($list.RootFolder.ServerRelativeUrl)".TrimEnd('/')
+        $root = Get-SPMListRootUrl -List $list
         if (-not $root) { continue }
 
         if ($ServerRelativeUrl.StartsWith("$root/", [StringComparison]::OrdinalIgnoreCase) -or
@@ -148,6 +147,50 @@ function Get-SPMListTitleForPath {
         }
     }
     return $best
+}
+
+function Get-SPMListRootUrl {
+    <#
+    .SYNOPSIS
+        URL serveur-relative du dossier racine d'une liste, par deux voies.
+
+    .DESCRIPTION
+        `Get-PnPList` sans `-Identity` ne garantit PAS que `RootFolder` soit
+        chargé, même demandé par `-Includes` : l'objet revient alors avec un
+        RootFolder nul. Un code qui s'y fie conclut « bibliothèque introuvable »
+        sur une bibliothèque parfaitement présente — et, en aval, la métadonnée
+        n'est jamais appliquée, sans le moindre message.
+
+        `DefaultViewUrl` est une propriété scalaire, toujours renseignée. Elle
+        vaut « /sites/B/Admin/Forms/AllItems.aspx » : la racine s'en déduit en
+        retirant le segment « /Forms/... ». C'est la voie de repli.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)]$List)
+
+    # Voie 1 : le dossier racine, s'il a bien été chargé.
+    $rootProp = $List.PSObject.Properties['RootFolder']
+    if ($rootProp -and $List.RootFolder) {
+        $urlProp = $List.RootFolder.PSObject.Properties['ServerRelativeUrl']
+        if ($urlProp -and $List.RootFolder.ServerRelativeUrl) {
+            return "$($List.RootFolder.ServerRelativeUrl)".TrimEnd('/')
+        }
+    }
+
+    # Voie 2 : déduction depuis l'URL de la vue par défaut.
+    $viewProp = $List.PSObject.Properties['DefaultViewUrl']
+    if ($viewProp -and $List.DefaultViewUrl) {
+        $view = "$($List.DefaultViewUrl)"
+        $index = $view.LastIndexOf('/Forms/', [StringComparison]::OrdinalIgnoreCase)
+        if ($index -gt 0) { return $view.Substring(0, $index) }
+
+        # Liste sans dossier Forms : la vue vit directement sous la racine.
+        $index = $view.LastIndexOf('/')
+        if ($index -gt 0) { return $view.Substring(0, $index) }
+    }
+
+    return $null
 }
 
 function Expand-SPMWorkUnit {

@@ -47,7 +47,7 @@ function Get-SPMSourceLibrary {
     # bibliothèque, distincte de son titre, et le recharger liste par liste
     # coûterait un aller-retour par bibliothèque.
     $lists = @(Invoke-SPMWithRetry -Operation 'lists/src' -ScriptBlock {
-            Get-PnPList -Includes RootFolder -Connection $Connection -ErrorAction Stop
+            Get-PnPList -Includes RootFolder, DefaultViewUrl -Connection $Connection -ErrorAction Stop
         })
 
     return @($lists | Where-Object {
@@ -77,13 +77,12 @@ function Get-SPMLibraryUrlSegment {
         [Parameter(Mandatory)][string]$WebRoot
     )
 
-    $rootFolder = $Library.PSObject.Properties['RootFolder']
-    if (-not $rootFolder -or -not $Library.RootFolder) { return $null }
+    # Même piège que Get-SPMListTitleForPath : RootFolder n'est pas garanti
+    # chargé sur un Get-PnPList groupé. On passe par la même résolution à deux
+    # voies plutôt que de conclure « pas d'URL » sur une bibliothèque valide.
+    $url = Get-SPMListRootUrl -List $Library
+    if (-not $url) { return $null }
 
-    $urlProp = $Library.RootFolder.PSObject.Properties['ServerRelativeUrl']
-    if (-not $urlProp -or -not $Library.RootFolder.ServerRelativeUrl) { return $null }
-
-    $url = "$($Library.RootFolder.ServerRelativeUrl)".TrimEnd('/')
     if ($url.StartsWith($WebRoot, [StringComparison]::OrdinalIgnoreCase)) {
         $url = $url.Substring($WebRoot.Length)
     }

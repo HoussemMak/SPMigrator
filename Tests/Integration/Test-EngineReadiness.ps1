@@ -241,8 +241,12 @@ else {
     $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
     $sondeNom = "_sonde_$stamp"
     $sondeServeur = "$dstPath/$sondeNom"
-    $cobaye = $items | Where-Object { -not $_.IsFolder } |
-        Sort-Object SizeBytes | Select-Object -First 1
+    # Le plus petit fichier NON VIDE : un fichier de zéro octet n'éprouve rien,
+    # et les dossiers système — dont les pages de formulaire, que le service
+    # refuse de copier — sont déjà écartés par l'énumération.
+    $candidats = @($items | Where-Object { -not $_.IsFolder -and $_.SizeBytes -gt 0 })
+    if (-not $candidats.Count) { $candidats = @($items | Where-Object { -not $_.IsFolder }) }
+    $cobaye = $candidats | Sort-Object SizeBytes | Select-Object -First 1
 
     if (-not $cobaye) {
         Add-Result '8' 'Sonde de copie serveur' 'IGNORE' 'aucun fichier a la source'
@@ -262,7 +266,7 @@ else {
             } | Out-Null
 
             Add-Result '8' 'Sonde de copie serveur' 'OK' `
-                "l API de travaux de copie est AUTORISEE — versions recuperables"
+                "API autorisee sur « $($cobaye.Name) » — versions recuperables"
         }
         catch {
             $msg = ($_.Exception.Message -split [char]10)[0]
@@ -273,14 +277,23 @@ else {
             Add-Result '8' 'Sonde de copie serveur' 'ECHEC' $verdict
         }
         finally {
+            # Split-Path travaille en séparateurs Windows : sur un chemin
+            # SharePoint il rendait « Admin\_sonde_… » puis un parent faux, et
+            # la suppression laissait le dossier sonde derrière elle. On découpe
+            # sur la barre oblique, seul séparateur qui a cours ici.
             try {
+                $parent = ''
+                if ($sondeSiteRel.Contains('/')) {
+                    $parent = $sondeSiteRel.Substring(0, $sondeSiteRel.LastIndexOf('/'))
+                }
                 Invoke-SPMWithRetry -Operation 'Remove-PnPFolder/sonde' -ScriptBlock {
-                    Remove-PnPFolder -Name $sondeNom -Folder (Split-Path $sondeSiteRel -Parent).Replace('\', '/') `
-                        -Force -Connection $dstConn -ErrorAction Stop
+                    Remove-PnPFolder -Name $sondeNom -Folder $parent -Force `
+                        -Connection $dstConn -ErrorAction Stop
                 } | Out-Null
             }
             catch {
                 Write-Host "  Dossier sonde NON supprime : $sondeServeur" -ForegroundColor Yellow
+                Write-Host "  ($(($_.Exception.Message -split [char]10)[0]))" -ForegroundColor DarkGray
             }
         }
     }

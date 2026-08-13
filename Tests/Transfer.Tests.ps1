@@ -249,3 +249,94 @@ Describe 'Get-SPMFolderInventory — un dossier illisible n''est pas un dossier 
         @($echecs).Count | Should -Be 0
     }
 }
+
+Describe 'Get-SPMFolderInventory — les dossiers système ne se migrent pas' {
+
+    BeforeEach {
+        # La descente récursive convertit les chemins serveur-relatifs en
+        # site-relatifs, donc interroge le web : sans cette simulation, le test
+        # mesurerait une liaison de paramètre, pas le filtre.
+        Mock -ModuleName SPMigrator Get-PnPWeb {
+            [pscustomobject]@{ ServerRelativeUrl = '/sites/A' }
+        } -RemoveParameterType 'Connection'
+
+        Mock -ModuleName SPMigrator Get-PnPFolderItem {
+            @(
+                [pscustomobject]@{ Name = 'Forms'; ServerRelativeUrl = '/sites/A/Docs/Forms'; Folders = @(); Length = $null; TimeLastModified = $null }
+                [pscustomobject]@{ Name = '_vti_history'; ServerRelativeUrl = '/sites/A/Docs/_vti_history'; Folders = @(); Length = $null; TimeLastModified = $null }
+                [pscustomobject]@{ Name = 'Projet X'; ServerRelativeUrl = '/sites/A/Docs/Projet X'; Folders = @(); Length = $null; TimeLastModified = $null }
+                [pscustomobject]@{ Name = 'contrat.pdf'; ServerRelativeUrl = '/sites/A/Docs/contrat.pdf'; Length = 2048; TimeLastModified = [datetime]'2024-01-01' }
+            )
+        } -RemoveParameterType 'Connection'
+    }
+
+    It 'écarte Forms et _vti_history, garde le contenu utilisateur' {
+        # Forms contient les pages de formulaire de la bibliothèque. Le service
+        # REFUSE de les copier : les laisser dans l'inventaire fait échouer la
+        # première copie sur « Accès refusé », qu'on prend alors pour un bridage
+        # de l'API. Elles faussent aussi tous les compteurs.
+        $r = @(& $script:Module {
+                Get-SPMFolderInventory -FolderUrl 'Docs' -Connection 'CX' -MaxDepth 1
+            })
+
+        @($r.Name) | Should -Not -Contain 'Forms'
+        @($r.Name) | Should -Not -Contain '_vti_history'
+        @($r.Name) | Should -Contain 'Projet X'
+        @($r.Name) | Should -Contain 'contrat.pdf'
+    }
+
+    It 'ne descend pas non plus DANS un dossier système' {
+        # MaxDepth 1 borne la descente : la simulation rend toujours les mêmes
+        # éléments, une profondeur illimitée boucherait sans fin.
+        & $script:Module { Get-SPMFolderInventory -FolderUrl 'Docs' -Connection 'CX' -MaxDepth 1 } | Out-Null
+
+        Should -Invoke Get-PnPFolderItem -ModuleName SPMigrator -Times 0 `
+            -ParameterFilter { $FolderSiteRelativeUrl -match 'Forms|_vti_history' }
+    }
+}
+
+Describe 'Get-SPMListRootUrl — RootFolder n''est pas garanti chargé' {
+
+    It 'utilise RootFolder quand il est présent' {
+        $r = & $script:Module {
+            Get-SPMListRootUrl -List ([pscustomobject]@{
+                    Title = 'Admin'
+                    RootFolder = [pscustomobject]@{ ServerRelativeUrl = '/sites/B/Documents partages' }
+                    DefaultViewUrl = '/sites/B/Documents partages/Forms/AllItems.aspx'
+                })
+        }
+        $r | Should -BeExactly '/sites/B/Documents partages'
+    }
+
+    It 'retombe sur DefaultViewUrl quand RootFolder est nul' {
+        # Get-PnPList sans -Identity ne charge PAS toujours RootFolder, même
+        # demandé par -Includes. S'y fier faisait conclure « bibliothèque
+        # introuvable » sur une bibliothèque bien présente — et, en aval, la
+        # métadonnée n'était jamais appliquée, sans un message.
+        $r = & $script:Module {
+            Get-SPMListRootUrl -List ([pscustomobject]@{
+                    Title = 'Admin'
+                    RootFolder = $null
+                    DefaultViewUrl = '/sites/B/Admin/Forms/AllItems.aspx'
+                })
+        }
+        $r | Should -BeExactly '/sites/B/Admin'
+    }
+
+    It 'gère une vue sans dossier Forms' {
+        $r = & $script:Module {
+            Get-SPMListRootUrl -List ([pscustomobject]@{
+                    Title = 'Liste'; RootFolder = $null
+                    DefaultViewUrl = '/sites/B/Lists/Liste/AllItems.aspx'
+                })
+        }
+        $r | Should -BeExactly '/sites/B/Lists/Liste'
+    }
+
+    It 'retourne $null quand aucune des deux voies n''aboutit' {
+        $r = & $script:Module {
+            Get-SPMListRootUrl -List ([pscustomobject]@{ Title = 'X' })
+        }
+        $r | Should -BeNullOrEmpty
+    }
+}
