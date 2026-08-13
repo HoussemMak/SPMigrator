@@ -71,6 +71,26 @@
             $StatePath = Join-Path (Join-Path (Get-Location) 'Logs') "$safeName.state.ndjson"
         }
 
+        # ------------------------------------------------------- journalisation
+        # Une migration qui ne laisse pas de trace sur disque n'est pas
+        # auditable : quand le resultat surprend, il ne reste que la memoire de
+        # l'operateur. Le fichier d'etat dit CE QUI a ete transfere ; il ne dit
+        # rien de la metadonnee, des replis ni des champs qui ont resiste.
+        # On ouvre donc un journal a cote de l'etat, sauf si l'appelant en a
+        # deja configure un.
+        $config = Get-SPMConfiguration
+        if (-not $config.LogPath -and -not $config.JsonLogPath) {
+            $logDir = Split-Path -Parent $StatePath
+            if ($logDir -and -not (Test-Path -LiteralPath $logDir)) {
+                New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+            }
+            $base = [System.IO.Path]::GetFileNameWithoutExtension($StatePath) -replace '\.state$', ''
+            $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+            Set-SPMConfiguration `
+                -LogPath (Join-Path $logDir "$base`_$stamp.log") `
+                -JsonLogPath (Join-Path $logDir "$base`_$stamp.ndjson")
+        }
+
         $stateInfo = Initialize-SPMState -Path $StatePath -Fresh:(-not $Resume)
         Write-SPMLog -Level INFO -Operation 'Migration' -Message (
             "Démarrage de '$($Plan.Name)' — état : $StatePath ($($stateInfo.Completed)/$($stateInfo.Units) déjà terminées)"
@@ -277,6 +297,12 @@
 
                         if (-not $srcItem -or -not $dstItem) {
                             $metadataFailed++
+                            # Dire LEQUEL manque : « métadonnée non appliquée »
+                            # sans le chemin ne se diagnostique pas.
+                            $manquant = if (-not $srcItem) { "source $($unit.Source)" } else { "destination $dstPath" }
+                            Write-SPMLog -Level WARNING -Operation 'Metadata' -Message (
+                                "Element introuvable, métadonnée non appliquée : $manquant"
+                            )
                             continue
                         }
 
@@ -284,6 +310,12 @@
                             -LibraryTitle $libraryTitle -Connection $destConnection
 
                         if ($meta.FailedFields.Count) { $metadataFailed++ } else { $metadataApplied++ }
+
+                        Write-SPMLog -Level DEBUG -Operation 'Metadata' -Message (
+                            "$($unit.Kind) $($unit.Relative) — colonnes $($meta.Fields), " +
+                            "authorship $($meta.Authorship), type $($meta.ContentType)" +
+                            $(if ($meta.FailedFields.Count) { " — resistent : $($meta.FailedFields -join ', ')" })
+                        )
                     }
                     catch {
                         $metadataFailed++
@@ -293,6 +325,13 @@
                     }
                 }
             }
+        }
+
+        if ($Plan.Options.applyMetadata) {
+            $niveau = if ($metadataFailed) { 'WARNING' } else { 'SUCCESS' }
+            Write-SPMLog -Level $niveau -Operation 'Metadata' -Message (
+                "Métadonnée : $metadataApplied élément(s) traité(s) sans réserve, $metadataFailed avec au moins un champ non appliqué"
+            ) -Data @{ applied = $metadataApplied; failed = $metadataFailed }
         }
 
         if ($fallbackUsed) {
