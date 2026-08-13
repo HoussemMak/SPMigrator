@@ -34,6 +34,12 @@ $script:SPMConfig = @{
     MaxRetries = 6
     BaseDelayMs = 1000
     MaxDelayMs = 120000
+    # Plafond du délai DICTÉ PAR LE SERVEUR, distinct de MaxDelayMs qui borne le
+    # backoff que nous calculons. Rejouer avant l'heure autorisée par un
+    # Retry-After aggrave le throttling au lieu de l'absorber : le service
+    # rallonge alors ses propres délais. Cette borne-ci n'est qu'un garde-fou
+    # contre un en-tête aberrant, pas un arbitrage.
+    MaxRetryAfterMs = 900000
     JitterRatio = 0.25
     LogPath = $null
     JsonLogPath = $null
@@ -69,6 +75,7 @@ function Set-SPMConfiguration {
         [ValidateRange(0, 20)]    [int]$MaxRetries,
         [ValidateRange(100, 60000)][int]$BaseDelayMs,
         [ValidateRange(1000, 600000)][int]$MaxDelayMs,
+        [ValidateRange(1000, 3600000)][int]$MaxRetryAfterMs,
         [ValidateRange(0.0, 1.0)] [double]$JitterRatio,
         [string]$LogPath,
         [string]$JsonLogPath,
@@ -172,6 +179,43 @@ function Write-SPMLog {
 # ============================================================================
 # Résilience : détection du throttling et des erreurs transitoires
 # ============================================================================
+
+function Test-SPMAuthExpired {
+    <#
+    .SYNOPSIS
+        Reconnaît un échec dû à un jeton expiré plutôt qu'à un refus de droit.
+
+    .DESCRIPTION
+        Une migration dure des heures ; un jeton interactif, non. Les deux se
+        présentent en 401, mais l'un se répare en rouvrant la connexion et
+        l'autre non. Ne pas les distinguer faisait échouer définitivement toutes
+        les unités restantes d'une exécution de nuit — pour une raison qui se
+        corrigeait en une seconde.
+
+        La reconnaissance porte sur le message, parce que c'est tout ce dont
+        dispose l'appelant en aval : un travail de copie rend une chaîne, pas
+        une ErrorRecord.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowNull()][string]$Message, [AllowNull()]$StatusCode)
+
+    if ("$StatusCode" -eq '401') { return $true }
+    if ([string]::IsNullOrWhiteSpace($Message)) { return $false }
+
+    $lower = $Message.ToLowerInvariant()
+
+    # « access denied » seul ne suffit pas : c'est aussi le refus de droit
+    # légitime, que rouvrir la connexion ne changerait pas.
+    $indices = @(
+        'token has expired', 'token is expired', 'expired token', 'lifetime validation failed',
+        'the token expiration', 'aadsts50173', 'aadsts700082', 'aadsts50076', 'aadsts50079',
+        'reauthenticate', 're-authenticate', 'authentication expired', 'session has expired',
+        '(401)', 'unauthorized'
+    )
+    foreach ($i in $indices) { if ($lower.Contains($i)) { return $true } }
+    return $false
+}
 
 function Get-SPMRetryDecision {
     <#
@@ -291,6 +335,11 @@ function Get-SPMRetryDecision {
     [pscustomobject]@{
         ShouldRetry = $shouldRetry
         IsThrottle = [bool]$isThrottle
+        # Un jeton expiré n'est pas retentable EN L'ÉTAT — rejouer le même appel
+        # avec la même connexion morte échouerait pareil. Il est réparable :
+        # c'est à l'appelant qui détient la connexion de la rouvrir puis de
+        # rejouer. Le drapeau existe pour qu'il puisse le décider.
+        IsAuthExpired = (Test-SPMAuthExpired -Message $message -StatusCode $statusCode)
         RetryAfterSeconds = $retryAfter
         StatusCode = $statusCode
         Reason = $reason
@@ -404,8 +453,27 @@ function Invoke-SPMWithRetry {
 
             # Délai : Retry-After prioritaire, sinon backoff exponentiel + jitter
             if ($decision.RetryAfterSeconds -and $decision.RetryAfterSeconds -gt 0) {
-                $delayMs = [math]::Min($decision.RetryAfterSeconds * 1000, $MaxDelayMs)
+                # Le plafond MaxDelayMs borne CE QUE NOUS CALCULONS. L'appliquer
+                # aussi à l'en-tête du serveur faisait rejouer avant l'heure
+                # autorisée — c'est-à-dire aggraver un throttling sévère, où
+                # SharePoint demande couramment plus de deux minutes.
+                $dicte = [long]$decision.RetryAfterSeconds * 1000
+                $delayMs = [int][math]::Min($dicte, $script:SPMConfig.MaxRetryAfterMs)
                 $source = "Retry-After=$($decision.RetryAfterSeconds)s"
+
+                if ($dicte -gt $script:SPMConfig.MaxRetryAfterMs) {
+                    Write-SPMLog -Level WARNING -Operation $Operation -Message (
+                        "Retry-After aberrant ($($decision.RetryAfterSeconds)s) : ramené à " +
+                        "$([int]($script:SPMConfig.MaxRetryAfterMs / 1000))s."
+                    )
+                }
+                elseif ($delayMs -gt $MaxDelayMs) {
+                    Write-SPMLog -Level WARNING -Operation $Operation -Message (
+                        "Le serveur impose $($decision.RetryAfterSeconds)s d'attente, au-delà du plafond " +
+                        "de backoff ($([int]($MaxDelayMs / 1000))s). Le délai du serveur est respecté : " +
+                        'rejouer plus tôt allongerait ses propres délais.'
+                    )
+                }
             }
             else {
                 $exponential = $BaseDelayMs * [math]::Pow(2, $attempt - 1)

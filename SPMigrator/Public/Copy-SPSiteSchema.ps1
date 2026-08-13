@@ -21,9 +21,12 @@
           * PAS D'ARRÊT SUR REFUS. Une colonne refusée est journalisée et le
             traitement continue : perdre une bibliothèque entière parce qu'une
             colonne de taxonomie résiste n'a aucun sens.
-          * VERSIONNAGE ALIGNÉ D'ABORD. Sans versionnage à destination,
+          * RÉGLAGES ALIGNÉS D'ABORD. Sans versionnage à destination,
             l'historique copié n'a nulle part où s'écrire — et on ne s'en aperçoit
-            qu'après le transfert.
+            qu'après le transfert. Les sept réglages de la bibliothèque
+            (versionnage majeur et mineur, limites, visibilité des brouillons,
+            extraction obligatoire, modération) sont posés explicitement, même
+            quand la valeur source est fausse, puis relus.
 
     .PARAMETER MatchUrl
         Crée la bibliothèque à l'URL de la source plutôt qu'à celle dérivée de
@@ -93,7 +96,7 @@
         $title = $lib.Title
         $row = [ordered]@{
             Library = $title; Action = 'inchangée'; FieldsAdded = 0
-            Versioning = '-'; Url = '-'; Problems = @()
+            Versioning = '-'; Settings = '-'; Url = '-'; Problems = @()
         }
 
         $existing = $null
@@ -144,19 +147,37 @@
             }
         }
 
-        # ------------------------------------------------------ versionnage
-        if ($existing -and $lib.EnableVersioning -and $PSCmdlet.ShouldProcess("$title", 'Aligner le versionnage')) {
-            try {
-                $limite = [math]::Max(50, [int]$lib.MajorVersionLimit)
-                Invoke-SPMWithRetry -Operation "Set-PnPList/$title" -ScriptBlock {
-                    Set-PnPList -Identity $title -EnableVersioning $true -MajorVersions $limite `
-                        -Connection $dstConn -ErrorAction Stop
-                } | Out-Null
-                $row.Versioning = "activé ($limite)"
+        # -------------------------------------------------------- réglages
+        # Les sept réglages, pas le seul versionnage, et posés même à faux :
+        # une bibliothèque volontairement non versionnée à la source ne doit
+        # pas hériter du défaut du service à destination.
+        if ($existing) {
+            $reglages = Copy-SPMLibrarySetting -LibraryTitle $title -SourceList $lib `
+                -SourceConnection $srcConn -DestinationConnection $dstConn `
+                -Preexisting:($row.Action -ne 'créée') -WhatIf:$WhatIfPreference
+
+            $row.Settings = if ($reglages.Applied) {
+                ($reglages.Requested.Keys | Sort-Object | ForEach-Object { "$_=$($reglages.Requested[$_])" }) -join ', '
             }
-            catch {
-                $row.Versioning = 'non appliqué'
-                $problems.Add("$title : versionnage non appliqué — $(($_.Exception.Message -split [char]10)[0])")
+            elseif ($WhatIfPreference) { 'simulés' }
+            else { 'non appliqués' }
+
+            $row.Versioning = if ($reglages.Requested.ContainsKey('EnableVersioning')) {
+                if ($reglages.Requested.EnableVersioning) {
+                    "activé$(if ($reglages.Requested.ContainsKey('MajorVersions')) { " ($($reglages.Requested.MajorVersions))" })"
+                }
+                else { 'désactivé (comme la source)' }
+            }
+            else { 'inconnu à la source' }
+
+            foreach ($d in $reglages.Divergences) {
+                $problems.Add("$title : $d")
+                $row.Problems += $d
+            }
+            foreach ($u in $reglages.Unknown) {
+                $ecart = "réglage « $u » illisible à la source — laissé au défaut du service"
+                $problems.Add("$title : $ecart")
+                $row.Problems += $ecart
             }
         }
 
@@ -165,7 +186,7 @@
             $ajout = Copy-SPMLibraryField -LibraryTitle $title -SourceConnection $srcConn `
                 -DestinationConnection $dstConn -WhatIf:$WhatIfPreference
             $row.FieldsAdded = $ajout.Added
-            $row.Problems = $ajout.Problems
+            $row.Problems += $ajout.Problems
             foreach ($p in $ajout.Problems) { $problems.Add("$title : $p") }
         }
 

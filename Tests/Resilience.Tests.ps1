@@ -133,6 +133,92 @@ Describe 'Invoke-SPMWithRetry' {
     }
 }
 
+Describe 'Retry-After : le délai du serveur prime sur notre plafond' {
+
+    BeforeEach {
+        Set-SPMConfiguration -MaxRetries 1 -BaseDelayMs 100 -MaxDelayMs 1000 `
+            -MaxRetryAfterMs 900000 -ConsoleOutput $false
+        Mock -ModuleName SPMigrator Start-Sleep { }
+    }
+
+    AfterAll {
+        Set-SPMConfiguration -MaxRetries 6 -BaseDelayMs 1000 -MaxDelayMs 120000 -MaxRetryAfterMs 900000
+    }
+
+    It 'attend les 300 s dictées, sans les ramener au plafond de backoff' {
+        # Rejouer avant l'heure autorisée aggrave le throttling : le service
+        # rallonge alors ses propres délais. Le plafond MaxDelayMs ne borne que
+        # le backoff QUE NOUS CALCULONS.
+        $module = Get-Module SPMigrator
+        & $module {
+            $script:attempts = 0
+            try {
+                Invoke-SPMWithRetry -Operation 'test' -ScriptBlock {
+                    $script:attempts++
+                    $ex = [System.Exception]::new('(429) Too Many Requests')
+                    $ex | Add-Member -MemberType NoteProperty -Name Response -Value ([pscustomobject]@{
+                            StatusCode = 429
+                            Headers = @{ 'Retry-After' = '300' }
+                        }) -Force
+                    throw $ex
+                }
+            }
+            catch { Write-Debug 'échec attendu : on mesure le délai, pas le résultat' }
+        }
+
+        Should -Invoke Start-Sleep -ModuleName SPMigrator -Times 1 -Exactly `
+            -ParameterFilter { $Milliseconds -eq 300000 }
+    }
+
+    It 'ramène un Retry-After aberrant à la borne de sûreté' {
+        Set-SPMConfiguration -MaxRetryAfterMs 60000
+        $module = Get-Module SPMigrator
+        & $module {
+            try {
+                Invoke-SPMWithRetry -Operation 'test' -ScriptBlock {
+                    $ex = [System.Exception]::new('(429) Too Many Requests')
+                    $ex | Add-Member -MemberType NoteProperty -Name Response -Value ([pscustomobject]@{
+                            StatusCode = 429
+                            Headers = @{ 'Retry-After' = '86400' }
+                        }) -Force
+                    throw $ex
+                }
+            }
+            catch { Write-Debug 'échec attendu : on mesure le délai, pas le résultat' }
+        }
+
+        Should -Invoke Start-Sleep -ModuleName SPMigrator -Times 1 -Exactly `
+            -ParameterFilter { $Milliseconds -eq 60000 }
+    }
+}
+
+Describe 'Test-SPMAuthExpired — réparable, pas définitif' {
+
+    It 'reconnaît <cas>' -ForEach @(
+        @{ cas = 'un 401'; message = 'The remote server returned an error: (401) Unauthorized.' }
+        @{ cas = 'un jeton expiré'; message = 'AADSTS50173: The provided grant has expired.' }
+        @{ cas = 'une demande de réauthentification'; message = 'Please reauthenticate to continue.' }
+    ) {
+        $module = Get-Module SPMigrator
+        & $module { param($m) Test-SPMAuthExpired -Message $m } $message | Should -BeTrue
+    }
+
+    It 'ne confond pas un refus de droit avec une expiration' {
+        # Rouvrir la connexion ne changerait rien à un refus de droit : le
+        # signaler comme réparable ferait boucler le moteur sur un mur.
+        $module = Get-Module SPMigrator
+        & $module { Test-SPMAuthExpired -Message 'Access denied. You do not have permission to perform this action.' } |
+            Should -BeFalse
+    }
+
+    It 'porte le drapeau sur la décision de reprise' {
+        $record = try { throw [System.Exception]::new('Request failed. (401) Denied.') } catch { $_ }
+        $d = Get-SPMRetryDecision -ErrorRecord $record
+        $d.ShouldRetry | Should -BeFalse    # rejouer tel quel échouerait pareil
+        $d.IsAuthExpired | Should -BeTrue   # mais l'appelant peut le réparer
+    }
+}
+
 Describe 'Get-SPMRetryAfterSeconds' {
 
     It 'lit un Retry-After numérique dans un dictionnaire' {

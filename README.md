@@ -22,7 +22,9 @@ SPMigrator prend le problème autrement :
 | Transfert | download → disque → upload | travail de copie **serveur-à-serveur** |
 | Historique des versions | perdu | **préservé** |
 | Created / Modified / Author / Editor | écrasés par la date du jour | **préservés** |
-| HTTP 429 / Retry-After | non géré → migration en échec | backoff exponentiel + jitter, `Retry-After` respecté |
+| HTTP 429 / Retry-After | non géré → migration en échec | backoff exponentiel + jitter ; le `Retry-After` du serveur prime sur notre plafond |
+| Jeton expiré en cours de route | toutes les unités restantes en échec | connexion rouverte, unité rejouée |
+| Réglages de bibliothèque | versionnage, parfois | les sept réglages posés **même à faux**, puis relus |
 | Échec à 80 % | tout recommencer | `-Resume` reprend où ça s'est arrêté |
 | Validation avant lancement | aucune | pré-vol : URL, noms, tailles, extensions |
 | Simulation | impossible | `-WhatIf` sur toute écriture |
@@ -239,7 +241,7 @@ se traduire silencieusement par un historique perdu.
 | `Invoke-SPMigration` | Exécute le plan (`-WhatIf`, `-Resume`, `-Incremental`) |
 | `New-SPSiteInventory` | Inventaire d'évaluation avant migration |
 | `Copy-SPSiteStructure` | Colonnes, types de contenu, listes, vues, navigation (`-Method Auto`) |
-| `Copy-SPSiteSchema` | Bibliothèques et colonnes, créées une par une — voie de secours |
+| `Copy-SPSiteSchema` | Bibliothèques, réglages et colonnes, créés un par un — voie de secours |
 | `Copy-SPMigrationPermission` | Permissions uniques + correspondance d'identités |
 | `Get-SPMigrationReport` | Rapport objet + HTML depuis l'état structuré |
 | `Invoke-SPMWithRetry` | Exécute un bloc avec résilience au throttling |

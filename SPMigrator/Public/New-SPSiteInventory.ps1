@@ -11,7 +11,11 @@
         ShareGate — l'outil précédent n'avait aucun équivalent.
 
         L'inventaire est aussi la base d'une estimation de durée réaliste et du
-        découpage en vagues.
+        découpage en vagues. Il porte exactement sur le périmètre que la
+        migration transfère : mêmes bibliothèques que `Copy-SPSiteSchema`
+        (systèmes et masquées écartées), mêmes dossiers système ignorés. Une
+        bibliothèque dont la racine ne se résout pas est déclarée NON
+        inventoriée plutôt que comptée de travers.
 
     .PARAMETER SiteUrl
         URL du site à inventorier.
@@ -62,22 +66,21 @@
     }
     $webRoot = $web.ServerRelativeUrl.TrimEnd('/')
 
-    $lists = Invoke-SPMWithRetry -Operation 'Get-PnPList' -ScriptBlock {
-        Get-PnPList -Connection $connection -ErrorAction Stop
-    }
-
-    # 101 = bibliothèque de documents
-    $libraries = @($lists | Where-Object {
-            $_.BaseTemplate -eq 101 -and -not $_.Hidden -and
-            (-not $LibraryName -or $_.Title -eq $LibraryName)
-        })
+    # Même sélection que le moteur de schéma : RootFolder demandé d'emblée,
+    # bibliothèques système et listes masquées écartées. L'inventaire les
+    # comptait auparavant, et mesurait donc un volume que la migration ne
+    # transfère pas.
+    $libraries = @(Get-SPMSourceLibrary -Connection $connection `
+            -Include $(if ($LibraryName) { @($LibraryName) } else { $null }))
 
     Write-SPMLog -Level INFO -Operation 'Inventory' -Message "$($libraries.Count) bibliothèque(s) à inventorier sur $SiteUrl"
 
     $details = [System.Collections.Generic.List[object]]::new()
+    $ignorees = [System.Collections.Generic.List[string]]::new()
     $totalFiles = 0
     $totalFolders = 0
     $totalBytes = 0L
+    $totalCheckedOut = 0
     $maxDepthSeen = 0
     $maxUrlLength = 0
     $longestPath = ''
@@ -87,7 +90,24 @@
     foreach ($lib in $libraries) {
         Write-SPMLog -Level INFO -Operation 'Inventory' -Message "Analyse de '$($lib.Title)' ($($lib.ItemCount) élément(s) déclaré(s))"
 
-        $folderUrl = "$webRoot/$($lib.RootFolder.Name)"
+        # L'URL d'une bibliothèque n'est ni son titre ni le nom de son dossier
+        # racine lu sur un objet incomplet : « $webRoot/$($lib.RootFolder.Name) »
+        # sur un Get-PnPList groupé donnait « /sites/X/ », c'est-à-dire la RACINE
+        # DU SITE. L'inventaire énumérait alors les dossiers système du site
+        # entier au lieu du contenu de la bibliothèque — et volumes, profondeur
+        # et URL maximale, donc l'estimation de durée et l'alerte des
+        # 400 caractères, portaient sur un périmètre qui n'était pas le bon.
+        $folderUrl = Get-SPMListRootUrl -List $lib
+
+        if (-not $folderUrl -or $folderUrl.TrimEnd('/') -ieq $webRoot) {
+            $raison = if ($folderUrl) { 'sa racine se confond avec celle du site' } else { 'sa racine est irrésoluble' }
+            $ignorees.Add("$($lib.Title) — $raison")
+            Write-SPMLog -Level ERROR -Operation 'Inventory' -Message (
+                "'$($lib.Title)' non inventoriée : $raison. Le compte ne porte donc PAS sur cette bibliothèque."
+            )
+            continue
+        }
+
         $items = @(Get-SPMFolderInventory -FolderUrl $folderUrl -Connection $connection -MaxDepth $MaxDepth)
 
         $files = @($items | Where-Object { -not $_.IsFolder })
@@ -106,14 +126,23 @@
             if ($f.SizeBytes -gt $largestBytes) { $largestBytes = $f.SizeBytes; $largestFile = $f.ServerRelativeUrl }
         }
 
+        # L'énumération relève déjà l'état d'extraction (Get-SPMFolderInventory).
+        # Ne pas le remonter obligeait l'opérateur à découvrir en pleine
+        # migration qu'un fichier extrait ne transfère que sa dernière version
+        # archivée — le travail en cours restant chez celui qui l'a extrait.
+        $extraits = @($files | Where-Object { $_.PSObject.Properties['IsCheckedOut'] -and $_.IsCheckedOut })
+
         $totalFiles += $files.Count
         $totalFolders += $folders.Count
         $totalBytes += [long]$bytes
+        $totalCheckedOut += $extraits.Count
         if ($libMaxDepth -gt $maxDepthSeen) { $maxDepthSeen = $libMaxDepth }
 
         $details.Add([pscustomobject]@{
                 Library = $lib.Title
+                RootUrl = $folderUrl
                 DeclaredItems = $lib.ItemCount
+                CheckedOut = $extraits.Count
                 Files = $files.Count
                 Folders = $folders.Count
                 SizeBytes = [long]$bytes
@@ -133,9 +162,11 @@
         SiteTitle = $web.Title
         GeneratedAt = (Get-Date).ToString('o')
         DurationSec = [math]::Round($duration.TotalSeconds, 1)
-        Libraries = $libraries.Count
+        Libraries = $details.Count
+        LibrariesIgnored = $ignorees.ToArray()
         TotalFiles = $totalFiles
         TotalFolders = $totalFolders
+        TotalCheckedOut = $totalCheckedOut
         TotalSizeBytes = $totalBytes
         TotalSizeGB = [math]::Round($totalBytes / 1GB, 3)
         MaxDepth = $maxDepthSeen
@@ -147,15 +178,27 @@
         Detail = $details.ToArray()
     }
 
-    Write-SPMLog -Level SUCCESS -Operation 'Inventory' -Message (
-        "Inventaire terminé : $totalFiles fichier(s), $totalFolders dossier(s), " +
-        "$([math]::Round($totalBytes / 1GB, 2)) Go, profondeur max $maxDepthSeen, URL max $maxUrlLength caractères"
+    Write-SPMLog -Level $(if ($ignorees.Count) { 'WARNING' } else { 'SUCCESS' }) -Operation 'Inventory' -Message (
+        "Inventaire terminé sur $($details.Count) bibliothèque(s) : $totalFiles fichier(s), $totalFolders dossier(s), " +
+        "$([math]::Round($totalBytes / 1GB, 2)) Go, profondeur max $maxDepthSeen, URL max $maxUrlLength caractères" +
+        $(if ($totalCheckedOut) { ", $totalCheckedOut fichier(s) EXTRAIT(S)" }) +
+        $(if ($ignorees.Count) { " — $($ignorees.Count) bibliothèque(s) NON inventoriée(s)" })
     ) -Data @{
+        libraries = $details.Count
+        ignored = $ignorees.Count
         files = $totalFiles
         folders = $totalFolders
         bytes = $totalBytes
+        checkedOut = $totalCheckedOut
         maxDepth = $maxDepthSeen
         maxUrlLen = $maxUrlLength
+    }
+
+    if ($totalCheckedOut) {
+        Write-SPMLog -Level WARNING -Operation 'Inventory' -Message (
+            "$totalCheckedOut fichier(s) extrait(s) : seule leur dernière version archivée sera transférée. " +
+            'Faites-les archiver avant la migration, ou acceptez la perte du travail en cours.'
+        )
     }
 
     if ($maxUrlLength -gt 360) {

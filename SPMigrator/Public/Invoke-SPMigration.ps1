@@ -135,6 +135,7 @@
         $skipped = 0
         $simulated = 0
         $fallbackUsed = 0
+        $reconnects = 0
         $metadataApplied = 0
         $metadataFailed = 0
 
@@ -313,6 +314,46 @@
                 }
             }
 
+            # ------------------------------------------- jeton expiré, rejeu
+            # Une migration dure des heures, un jeton interactif environ une.
+            # Sans cette reprise, l'expiration faisait échouer DÉFINITIVEMENT
+            # toutes les unités restantes : des milliers d'échecs pour une
+            # connexion à rouvrir. Le plan porte les paramètres d'authen-
+            # tification ; la connexion en pool, elle, ne les porte pas — c'est
+            # donc ici, et pas dans Invoke-SPMWithRetry, que la réparation a lieu.
+            if (-not $result.Success -and (Test-SPMAuthExpired -Message $result.Error)) {
+                Write-SPMLog -Level WARNING -Operation 'Migration' -Message (
+                    "Authentification expirée sur $($unit.Source) : réouverture des connexions puis rejeu."
+                )
+                try {
+                    $destConnection = Get-SPMPlanConnection -Plan $Plan -Which Destination -Validate
+                    if ($Plan.Source.Type -eq 'sharepoint') {
+                        $srcConnection = Get-SPMPlanConnection -Plan $Plan -Which Source -Validate
+                    }
+                    $submitConnection = $srcConnection ?? $destConnection
+                    $reconnects++
+
+                    $result = Invoke-SPMCopyJob `
+                        -SourceUrl $unit.SourceUrl `
+                        -LocalPath $unit.LocalPath `
+                        -TargetUrl $unit.Target `
+                        -Kind $unit.Kind `
+                        -PreserveVersions ([bool]$Plan.Options.preserveVersions) `
+                        -Overwrite:([bool]$Plan.Options.overwrite) `
+                        -Recurse:([bool]$Plan.Options.recurse) `
+                        -AllowSchemaMismatch:([bool]$Plan.Options.allowSchemaMismatch) `
+                        -NoWait:([bool]$Plan.Options.async) `
+                        -Connection $submitConnection `
+                        -DestinationConnection $destConnection
+                }
+                catch {
+                    Write-SPMLog -Level ERROR -Operation 'Migration' -Message (
+                        "Réouverture impossible : $(($_.Exception.Message -split [char]10)[0]). " +
+                        'Les unités suivantes échoueront de la même façon.'
+                    )
+                }
+            }
+
             if ($result.Success) {
                 $migrees.Add($unit)
                 # Une soumission asynchrone n'est pas une réussite : le service
@@ -445,6 +486,13 @@
             )
         }
 
+        if ($reconnects) {
+            Write-SPMLog -Level WARNING -Operation 'Migration' -Message (
+                "$reconnects réouverture(s) de connexion après expiration du jeton. " +
+                "Sur une fenêtre aussi longue, une authentification par certificat évite l'interruption."
+            )
+        }
+
         if ($submitted) {
             Write-SPMLog -Level WARNING -Operation 'Migration' -Message (
                 "$submitted travail(aux) SOUMIS et non confirmés (options.async). " +
@@ -468,6 +516,7 @@
             skipped = $skipped
             simulated = $simulated
             fallbackUsed = $fallbackUsed
+            reconnects = $reconnects
             metadataApplied = $metadataApplied
             metadataFailed = $metadataFailed
             durationMs = [int]$duration.TotalMilliseconds
@@ -489,6 +538,7 @@
             Simulated = $simulated
             FallbackUsed = $fallbackUsed
             VersionsLost = $fallbackUsed
+            Reconnects = $reconnects
             MetadataApplied = $metadataApplied
             MetadataFailed = $metadataFailed
             NotMigrated = $nonMigre.ToArray()

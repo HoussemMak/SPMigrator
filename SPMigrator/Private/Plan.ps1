@@ -15,7 +15,12 @@ function Get-SPMPlanConnection {
     [OutputType([object])]
     param(
         [Parameter(Mandatory)][pscustomobject]$Plan,
-        [Parameter(Mandatory)][ValidateSet('Source', 'Destination')][string]$Which
+        [Parameter(Mandatory)][ValidateSet('Source', 'Destination')][string]$Which,
+        # Éprouve la connexion en pool avant de la rendre, et la rouvre si elle
+        # est morte. C'est la voie de réparation d'un jeton expiré en cours de
+        # migration : le plan porte les paramètres d'authentification, la
+        # connexion elle-même ne les porte pas.
+        [switch]$Validate
     )
 
     $url = if ($Which -eq 'Source') { $Plan.Source.Url } else { $Plan.Destination.Url }
@@ -47,6 +52,8 @@ function Get-SPMPlanConnection {
         }
         default { throw "Mode d'authentification non pris en charge : $($Plan.Auth.Mode)" }
     }
+
+    if ($Validate) { $splat.Validate = $true }
 
     Connect-SPMSite @splat
 }

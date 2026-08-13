@@ -47,7 +47,10 @@ function Get-SPMSourceLibrary {
     # bibliothèque, distincte de son titre, et le recharger liste par liste
     # coûterait un aller-retour par bibliothèque.
     $lists = @(Invoke-SPMWithRetry -Operation 'lists/src' -ScriptBlock {
-            Get-PnPList -Includes RootFolder, DefaultViewUrl -Connection $Connection -ErrorAction Stop
+            Get-PnPList -Includes RootFolder, DefaultViewUrl, EnableVersioning, EnableMinorVersions,
+            MajorVersionLimit, MajorWithMinorVersionsLimit, DraftVersionVisibility,
+            ForceCheckout, EnableModeration `
+                -Connection $Connection -ErrorAction Stop
         })
 
     return @($lists | Where-Object {
@@ -87,6 +90,190 @@ function Get-SPMLibraryUrlSegment {
         $url = $url.Substring($WebRoot.Length)
     }
     return $url.Trim('/')
+}
+
+function Get-SPMListSetting {
+    <#
+    .SYNOPSIS
+        Lit les réglages d'une bibliothèque, sans supposer qu'ils soient chargés.
+
+    .DESCRIPTION
+        Une propriété CSOM non demandée ne vaut pas « faux » : y accéder LÈVE
+        une exception (« The property or field has not been initialized »). Les
+        confondre ferait désactiver à destination un réglage actif à la source,
+        en silence. Chaque propriété est donc lue isolément ; celles qui ne sont
+        pas chargées reviennent à $null — c'est-à-dire « inconnue », un état
+        distinct de « fausse ».
+
+    .OUTPUTS
+        Hashtable des sept réglages, valeur $null quand la propriété est absente.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([Parameter(Mandatory)]$List)
+
+    $lecture = {
+        param($nom)
+        $prop = $List.PSObject.Properties[$nom]
+        if (-not $prop) { return $null }
+        try { return $prop.Value }
+        catch { return $null }   # propriété non initialisée par le serveur
+    }
+
+    @{
+        EnableVersioning = & $lecture 'EnableVersioning'
+        EnableMinorVersions = & $lecture 'EnableMinorVersions'
+        MajorVersions = & $lecture 'MajorVersionLimit'
+        MinorVersions = & $lecture 'MajorWithMinorVersionsLimit'
+        DraftVersionVisibility = & $lecture 'DraftVersionVisibility'
+        ForceCheckout = & $lecture 'ForceCheckout'
+        EnableModeration = & $lecture 'EnableModeration'
+    }
+}
+
+function Copy-SPMLibrarySetting {
+    <#
+    .SYNOPSIS
+        Réplique les réglages d'une bibliothèque source, puis relit pour vérifier.
+
+    .DESCRIPTION
+        Ne reprendre que le versionnage — et seulement quand la source l'avait
+        actif — laissait le service décider de tout le reste : une bibliothèque
+        volontairement NON versionnée à la source se retrouvait versionnée à
+        destination, l'extraction obligatoire disparaissait, la modération aussi.
+        Les sept réglages sont donc posés EXPLICITEMENT, y compris quand la
+        valeur est fausse, puis relus : un réglage refusé par le service ne doit
+        pas passer pour appliqué.
+
+        Les réglages inconnus à la source (propriété non chargée) ne sont pas
+        posés : on ne remplace pas une valeur mesurée par une supposition.
+
+    .OUTPUTS
+        Objet { Applied, Requested, Divergences, Unknown }.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$LibraryTitle,
+        [Parameter(Mandatory)]$SourceList,
+        [Parameter(Mandatory)]$DestinationConnection,
+        $SourceConnection,
+        # La bibliothèque existait déjà à destination : on ne réplique alors
+        # aucun réglage qui puisse détruire ce qui s'y trouve.
+        [switch]$Preexisting
+    )
+
+    $souhaite = Get-SPMListSetting -List $SourceList
+    $inconnus = @($souhaite.Keys | Where-Object { $null -eq $souhaite[$_] } | Sort-Object)
+
+    # Un Get-PnPList groupé ne garantit pas le chargement de ces propriétés —
+    # le même piège que RootFolder. Plutôt que de conclure « réglage absent »
+    # sur une bibliothèque qui en a un, on relit la liste par son identité.
+    if ($inconnus.Count -and $SourceConnection) {
+        $precis = Invoke-SPMWithRetry -Operation "list/src/settings/$LibraryTitle" -PassThruErrors -ScriptBlock {
+            Get-PnPList -Identity $LibraryTitle -Connection $SourceConnection `
+                -Includes EnableVersioning, EnableMinorVersions, MajorVersionLimit,
+            MajorWithMinorVersionsLimit, DraftVersionVisibility, ForceCheckout, EnableModeration `
+                -ErrorAction Stop
+        }
+        if ($precis) {
+            $complement = Get-SPMListSetting -List $precis
+            foreach ($k in $inconnus) { $souhaite[$k] = $complement[$k] }
+            $inconnus = @($souhaite.Keys | Where-Object { $null -eq $souhaite[$_] } | Sort-Object)
+        }
+    }
+    $aPoser = @{}
+    foreach ($k in $souhaite.Keys) {
+        if ($null -ne $souhaite[$k]) { $aPoser[$k] = $souhaite[$k] }
+    }
+
+    # MajorVersions à 0 signifie « sans limite » côté SharePoint, mais
+    # Set-PnPList refuse la valeur : on n'envoie la limite que si elle est utile.
+    foreach ($limite in 'MajorVersions', 'MinorVersions') {
+        if ($aPoser.ContainsKey($limite) -and [int]$aPoser[$limite] -le 0) { $aPoser.Remove($limite) }
+    }
+    if ($aPoser.ContainsKey('MinorVersions') -and -not $souhaite.EnableMinorVersions) {
+        $aPoser.Remove('MinorVersions')   # sans versions mineures, la limite n'a pas de sens
+    }
+
+    $divergences = [System.Collections.Generic.List[string]]::new()
+
+    # Désactiver le versionnage d'une bibliothèque qui existait déjà, c'est
+    # exposer son historique à la purge — sur une destination que le module
+    # s'interdit de vider. Fidélité contre destruction : on garde l'écart, on
+    # l'inscrit, on ne l'applique pas.
+    if ($Preexisting -and $aPoser.ContainsKey('EnableVersioning') -and -not $aPoser.EnableVersioning) {
+        $aPoser.Remove('EnableVersioning')
+        $aPoser.Remove('MajorVersions')
+        $divergences.Add(
+            'versionnage laissé tel quel à destination : la source ne le versionne pas, mais la ' +
+            'bibliothèque existait déjà et le désactiver exposerait son historique à la purge'
+        )
+    }
+
+    if (-not $aPoser.Count) {
+        return [pscustomobject]@{
+            Applied = $false; Requested = @{}; Divergences = $divergences.ToArray(); Unknown = $inconnus
+        }
+    }
+
+    if (-not $PSCmdlet.ShouldProcess($LibraryTitle, 'Répliquer les réglages de bibliothèque')) {
+        return [pscustomobject]@{
+            Applied = $false; Requested = $aPoser; Divergences = $divergences.ToArray(); Unknown = $inconnus
+        }
+    }
+
+    $splat = @{ Identity = $LibraryTitle; Connection = $DestinationConnection; ErrorAction = 'Stop' }
+    foreach ($k in $aPoser.Keys) { $splat[$k] = $aPoser[$k] }
+
+    try {
+        Invoke-SPMWithRetry -Operation "Set-PnPList/settings/$LibraryTitle" -ScriptBlock {
+            Set-PnPList @splat
+        } | Out-Null
+    }
+    catch {
+        $message = ($_.Exception.Message -split [char]10)[0]
+        $divergences.Add("réglages non appliqués — $message")
+        Write-SPMLog -Level WARNING -Operation 'Schema' -Message "$LibraryTitle : réglages non appliqués — $message"
+        return [pscustomobject]@{
+            Applied = $false; Requested = $aPoser; Divergences = $divergences.ToArray(); Unknown = $inconnus
+        }
+    }
+
+    # Relecture : « Set-PnPList n'a pas levé d'erreur » ne prouve rien. Certains
+    # réglages sont silencieusement refusés selon le modèle de la bibliothèque.
+    $relu = Invoke-SPMWithRetry -Operation "list/verify/$LibraryTitle" -PassThruErrors -ScriptBlock {
+        Get-PnPList -Identity $LibraryTitle -Connection $DestinationConnection `
+            -Includes EnableVersioning, EnableMinorVersions, MajorVersionLimit,
+        MajorWithMinorVersionsLimit, DraftVersionVisibility, ForceCheckout, EnableModeration `
+            -ErrorAction Stop
+    }
+
+    if (-not $relu) {
+        $divergences.Add('relecture impossible : réglages posés mais NON vérifiés')
+    }
+    else {
+        $obtenu = Get-SPMListSetting -List $relu
+        foreach ($k in ($aPoser.Keys | Sort-Object)) {
+            $attendu = $aPoser[$k]
+            $valeur = $obtenu[$k]
+            if ($null -eq $valeur) { continue }   # non relisible : pas une divergence prouvée
+            if ("$valeur" -ne "$attendu") {
+                $divergences.Add("$k = $valeur à destination, $attendu à la source")
+            }
+        }
+    }
+
+    foreach ($d in $divergences) {
+        Write-SPMLog -Level WARNING -Operation 'Schema' -Message "$LibraryTitle : $d"
+    }
+
+    return [pscustomobject]@{
+        Applied = $true
+        Requested = $aPoser
+        Divergences = $divergences.ToArray()
+        Unknown = $inconnus
+    }
 }
 
 function Copy-SPMLibraryField {

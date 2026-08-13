@@ -84,20 +84,56 @@
         }
     }
 
+    $completed = @($units | Where-Object status -eq 'Completed').Count
+    $running = @($units | Where-Object status -eq 'Running').Count
+    $submitted = @($units | Where-Object status -eq 'Submitted').Count
+
+    # Un rapport ne doit jamais présenter une absence de mesure comme une mesure.
+    # « Durée moyenne : 0 s » se lisait comme « instantané » alors que rien
+    # n'avait été chronométré, et une carte verte sur zéro élément transféré
+    # laissait conclure à une migration réussie.
+    $alertes = [System.Collections.Generic.List[string]]::new()
+    if ($units.Count -eq 0) {
+        $alertes.Add("Aucune unité dans le fichier d'état : ce rapport ne mesure rien.")
+    }
+    elseif ($completed -eq 0) {
+        $alertes.Add("RIEN N'A ÉTÉ TRANSFÉRÉ : aucune unité terminée sur $($units.Count).")
+    }
+    if ($running) {
+        $alertes.Add("$running unité(s) restée(s) en cours : exécution interrompue, résultat incomplet.")
+    }
+    if ($submitted) {
+        $alertes.Add(
+            "$submitted travail(aux) SOUMIS et non confirmés : le service les a acceptés, " +
+            "rien ne prouve qu'il les ait exécutés."
+        )
+    }
+    if (-not $durations.Count -and $completed) {
+        $alertes.Add('Aucune durée mesurée : les temps affichés sont « non mesuré », pas zéro.')
+    }
+
     $report = [pscustomobject]@{
         GeneratedAt = (Get-Date).ToString('o')
         StatePath = (Resolve-Path $StatePath).Path
         TotalUnits = $units.Count
-        Completed = @($units | Where-Object status -eq 'Completed').Count
+        Completed = $completed
         Failed = $failures.Count
         Skipped = @($units | Where-Object status -eq 'Skipped').Count
-        Running = @($units | Where-Object status -eq 'Running').Count
-        SuccessRate = if ($units.Count) { [math]::Round((@($units | Where-Object status -eq 'Completed').Count / $units.Count) * 100, 1) } else { 0 }
-        AvgDurationMs = if ($durations.Count) { [math]::Round(($durations | Measure-Object -Average).Average, 0) } else { 0 }
-        MaxDurationMs = if ($durations.Count) { [math]::Round(($durations | Measure-Object -Maximum).Maximum, 0) } else { 0 }
+        Running = $running
+        Submitted = $submitted
+        SuccessRate = if ($units.Count) { [math]::Round(($completed / $units.Count) * 100, 1) } else { $null }
+        MeasuredUnits = $durations.Count
+        AvgDurationMs = if ($durations.Count) { [math]::Round(($durations | Measure-Object -Average).Average, 0) } else { $null }
+        MaxDurationMs = if ($durations.Count) { [math]::Round(($durations | Measure-Object -Maximum).Maximum, 0) } else { $null }
+        NothingTransferred = ($completed -eq 0)
+        Alerts = $alertes.ToArray()
         Throttling = $throttle
         StatusBreak = @($byStatus | ForEach-Object { [pscustomobject]@{ Status = $_.Name; Count = $_.Count } })
         Failures = $failures
+    }
+
+    foreach ($a in $alertes) {
+        Write-SPMLog -Level WARNING -Operation 'Report' -Message $a
     }
 
     if ($HtmlPath) {

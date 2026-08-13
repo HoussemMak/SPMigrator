@@ -5,6 +5,46 @@ Versionnement sémantique.
 
 ## [Non publié]
 
+### Vague 2 — mesurer le bon périmètre, et ne pas le dire de travers
+
+Quatre chantiers d'un même registre : l'outil mesurait autre chose que ce qu'il transférait, ou
+présentait une absence de mesure comme une mesure.
+
+**L'inventaire portait sur le mauvais périmètre.** Le chemin d'une bibliothèque était construit
+depuis un `RootFolder` non chargé — le piège que le dépôt documente lui-même — et retombait sur la
+racine du site : on énumérait les dossiers système du site entier au lieu du contenu de la
+bibliothèque. Volumes, profondeur et URL la plus longue, donc l'estimation de durée et l'alerte des
+400 caractères, ne valaient rien. `New-SPSiteInventory` emprunte désormais la même sélection que la
+migration, résout la racine par les deux voies, et **refuse d'inventorier** une bibliothèque dont
+la racine se confond avec celle du site plutôt que de la compter de travers. Les fichiers extraits,
+déjà relevés par l'énumération, sont enfin remontés.
+
+**Les réglages de bibliothèque se réduisaient au versionnage.** Et seulement quand la source
+l'avait actif : une bibliothèque volontairement non versionnée se retrouvait versionnée à
+destination, par défaut du service. Les sept réglages — versionnage majeur et mineur, limites,
+visibilité des brouillons, extraction obligatoire, modération — sont posés explicitement, **y
+compris quand la valeur est fausse**, puis relus. Un réglage refusé en silence par le service ne
+passe plus pour appliqué. Une propriété non chargée vaut « inconnue », jamais « fausse ».
+
+**`Retry-After` était plafonné par notre propre limite de backoff.** L'en-tête du serveur était
+ramené à 120 s : l'outil rejouait avant l'heure autorisée, ce qui aggrave un throttling sévère au
+lieu de l'absorber. Le plafond ne borne plus que le délai que nous calculons ; celui que le serveur
+dicte est respecté, avec une borne de sûreté haute contre un en-tête aberrant.
+
+**Un jeton expiré condamnait toute la suite.** Une migration dure des heures, un jeton interactif
+environ une ; l'expiration se présente en 401, classé définitivement non reprenable. Toutes les
+unités restantes échouaient — des milliers, pour une connexion à rouvrir. L'expiration est
+distinguée d'un refus de droit, les connexions sont rouvertes depuis les paramètres du plan, et
+l'unité est rejouée.
+
+**Le rapport présentait « rien » comme « zéro ».** « Durée moyenne : 0,0 s » quand rien n'avait été
+chronométré ; carte « Échecs » verte dès `Failed = 0`, y compris sur zéro unité terminée. Le
+rapport rend maintenant `non mesuré` plutôt que 0, compte les unités **soumises et non confirmées**
+à part, et ouvre sur un bandeau de réserves : rien n'a été transféré, exécution interrompue, aucune
+durée relevée.
+
+26 tests neufs (234 au total, 0 échec), 43 fichiers sans diagnostic, manifeste conforme.
+
 ### Première migration vérifiée de bout en bout
 
 63 éléments — 48 fichiers, 15 dossiers — de `MTLSite01` vers `MTLSite01backup`, mesurés par
