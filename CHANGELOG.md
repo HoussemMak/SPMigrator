@@ -5,6 +5,23 @@ Versionnement sémantique.
 
 ## [Non publié]
 
+### Vérifié contre un tenant réel
+
+`Tests/Integration/Test-EngineReadiness.ps1` — huit contrôles en lecture seule, exécutés sur un
+tenant de production. Résultat : **APTE**, zéro échec.
+
+Le point qui pesait sur tout le projet est tranché : **l'API de travaux de copie serveur-à-serveur
+est autorisée**, sonde à l'appui. Le diagnostic initial — « refusée en contexte délégué » — était
+faux. La cause réelle était la forme de l'appel : `-TargetUrl` recevait le chemin du fichier au
+lieu du dossier, ce qui produit une `SPMigrationQosException` qu'on lit comme un refus d'API.
+
+L'historique des versions est donc récupérable sur ce tenant, sans consentement administrateur ni
+outil tiers.
+
+Sont également vérifiés : décodage des chemins accentués, énumération de la source, exclusion des
+dossiers système, résolution de la bibliothèque de destination, versionnage, pré-vol en ligne.
+`Copy-SPSiteSchema` a créé sept bibliothèques et leurs colonnes à sa première exécution.
+
 ### Corrigé — le chemin d'exécution du moteur
 
 Sept défauts qui, cumulés, rendaient toute migration impossible ou faussement réussie. Aucun

@@ -311,10 +311,12 @@ Deux fichiers, deux rôles distincts :
   schéma, pas le contenu éditorial).
 - La **parallélisation** repose sur l'asynchronisme des travaux côté service (`-NoWait`) ; il n'y a
   pas encore d'ordonnanceur multi-tâches côté client.
-- **La couche de transfert n'a pas encore été validée contre un tenant réel.** Les tests de contrat
-  vérifient les signatures PnP et les paramètres effectivement transmis, mais aucun n'exécute
-  `CreateCopyJobs`. Tant que cette preuve manque, considérez le moteur comme non éprouvé en
-  production.
+- **Aucune migration complète n'a encore été exécutée par le moteur.** Ce qui EST vérifié contre un
+  tenant réel, par `Tests/Integration/Test-EngineReadiness.ps1` : le décodage des chemins,
+  l'énumération de la source, l'exclusion des dossiers système, la résolution de la bibliothèque de
+  destination, le pré-vol en ligne, et **l'API de travaux de copie elle-même**, sonde à l'appui.
+  Ce qui ne l'est pas : `Invoke-SPMigration` de bout en bout sur un volume réel, la reprise, et la
+  passe de métadonnée. Éprouvez sur un bac à sable avant la production.
 - **Le repli local perd l'historique des versions.** `options.allowLocalFallback` autorise un
   téléchargement/téléversement quand la copie serveur est refusée sur un élément. Seule la version
   courante arrive alors — c'est une propriété du mécanisme, pas un réglage. Désactivé par défaut,

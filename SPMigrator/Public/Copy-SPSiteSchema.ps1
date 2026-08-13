@@ -80,6 +80,15 @@
     $rows = [System.Collections.Generic.List[object]]::new()
     $problems = [System.Collections.Generic.List[string]]::new()
 
+    # Les titres déjà présents à destination, en UN appel. Interroger chaque
+    # bibliothèque une par une pour savoir si elle existe faisait journaliser
+    # une ERREUR par bibliothèque absente — « La liste X n'existe pas » — alors
+    # que c'est précisément le cas nominal d'une création. Un opérateur voyait
+    # sept erreurs rouges défiler pendant une exécution parfaitement réussie.
+    $dstTitles = @(Invoke-SPMWithRetry -Operation 'lists/dst' -PassThruErrors -ScriptBlock {
+            Get-PnPList -Connection $dstConn -ErrorAction Stop
+        } | ForEach-Object { $_.Title })
+
     foreach ($lib in $libs) {
         $title = $lib.Title
         $row = [ordered]@{
@@ -87,8 +96,11 @@
             Versioning = '-'; Url = '-'; Problems = @()
         }
 
-        $existing = Invoke-SPMWithRetry -Operation "list/dst/$title" -PassThruErrors -ScriptBlock {
-            Get-PnPList -Identity $title -Connection $dstConn -ErrorAction Stop
+        $existing = $null
+        if ($title -in $dstTitles) {
+            $existing = Invoke-SPMWithRetry -Operation "list/dst/$title" -PassThruErrors -ScriptBlock {
+                Get-PnPList -Identity $title -Connection $dstConn -ErrorAction Stop
+            }
         }
 
         # --------------------------------------------------------- création
@@ -164,21 +176,32 @@
     }
 
     $created = @($rows | Where-Object Action -eq 'créée').Count
+    $simulated = @($rows | Where-Object Action -eq 'simulée').Count
     $failed = @($rows | Where-Object { "$($_.Action)" -like 'ÉCHEC*' }).Count
 
     $result = [pscustomobject]@{
         Ok = ($failed -eq 0)
         Libraries = $rows.ToArray()
         Created = $created
+        Simulated = $simulated
         Skipped = @($rows | Where-Object Action -eq 'inchangée').Count
         FieldsAdded = ($rows | Measure-Object FieldsAdded -Sum).Sum
         Problems = $problems.ToArray()
     }
 
-    Write-SPMLog -Level $(if ($result.Ok) { 'SUCCESS' } else { 'WARNING' }) -Operation 'Schema' -Message (
+    # Une simulation qui rapporte « 0 créée, 0 échec » se lit comme une
+    # exécution sans effet. Elle doit dire ce qu'elle AURAIT fait, sinon elle ne
+    # sert à rien — c'est le même travers qu'un bilan tout vert sur un transfert
+    # qui n'a rien transféré.
+    $resume = if ($simulated) {
+        "Schéma SIMULÉ : $simulated bibliothèque(s) seraient créées. Aucune écriture."
+    }
+    else {
         "Schéma : $created créée(s), $($result.Skipped) déjà présente(s), " +
         "$($result.FieldsAdded) colonne(s) ajoutée(s), $failed échec(s)"
-    )
+    }
+
+    Write-SPMLog -Level $(if ($result.Ok) { 'SUCCESS' } else { 'WARNING' }) -Operation 'Schema' -Message $resume
 
     return $result
 }
