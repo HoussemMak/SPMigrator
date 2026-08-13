@@ -516,6 +516,11 @@ function Get-SPMFolderInventory {
             SizeBytes = $size
             LastModified = $modified
             Depth = $CurrentDepth
+            # Un fichier extrait ne transfère que sa dernière version archivée :
+            # le travail en cours reste chez la personne qui l'a extrait. Le
+            # pré-vol doit pouvoir le dire avant, pas le découvrir après.
+            IsCheckedOut = [bool]($item.PSObject.Properties['CheckOutType'] -and
+                "$($item.CheckOutType)" -ne 'None')
         }
 
         if ($isFolder -and ($MaxDepth -le 0 -or $CurrentDepth -lt $MaxDepth)) {

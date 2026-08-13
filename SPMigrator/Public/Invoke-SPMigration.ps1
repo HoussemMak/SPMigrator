@@ -186,7 +186,28 @@
         $migrees = [System.Collections.Generic.List[object]]::new()
 
         # ------------------------------------------------------------ exécution
+        # Une migration dure des heures. Sans avancement, l'opérateur ne peut
+        # pas distinguer un travail lent d'un travail bloqué, et la seule
+        # information dont il dispose arrive à la fin.
+        $traitees = 0
+        $debut = Get-Date
+
         foreach ($unit in $units) {
+            $traitees++
+            if ($units.Count -gt 1) {
+                $ecoule = (Get-Date) - $debut
+                $reste = if ($traitees -gt 1 -and $ecoule.TotalSeconds -gt 0) {
+                    $parUnite = $ecoule.TotalSeconds / ($traitees - 1)
+                    [timespan]::FromSeconds([math]::Round($parUnite * ($units.Count - $traitees)))
+                }
+                else { $null }
+
+                Write-Progress -Id 1 -Activity "Migration « $($Plan.Name) »" `
+                    -Status "$traitees / $($units.Count) — $($unit.Kind) $(Split-Path -Leaf $unit.Source)" `
+                    -PercentComplete ([math]::Min(100, [int](100 * $traitees / $units.Count))) `
+                    -SecondsRemaining $(if ($reste) { [int]$reste.TotalSeconds } else { -1 })
+            }
+
             $key = Get-SPMStateKey -SourceUrl $unit.Source -TargetUrl $unit.Target
             $signature = if ($useIncremental) { $unit.Signature } else { $null }
 
@@ -318,6 +339,8 @@
             }
         }
 
+        Write-Progress -Id 1 -Activity "Migration « $($Plan.Name) »" -Completed
+
         # ------------------------------------------- passe de métadonnée
         # EN ORDRE INVERSE, et c'est tout l'intérêt : déposer un fichier dans un
         # dossier met à jour le Modified et le « Modifié par » de ce dossier.
@@ -339,6 +362,9 @@
             else {
                 for ($i = $migrees.Count - 1; $i -ge 0; $i--) {
                     $unit = $migrees[$i]
+                    Write-Progress -Id 2 -Activity 'Application de la métadonnée' `
+                        -Status "$($migrees.Count - $i) / $($migrees.Count) — $($unit.Relative)" `
+                        -PercentComplete ([math]::Min(100, [int](100 * ($migrees.Count - $i) / $migrees.Count)))
                     try {
                         $srcItem = Get-SPMItemForPath -ServerRelativeUrl $unit.Source -Kind $unit.Kind `
                             -Connection $srcConnection
@@ -380,6 +406,30 @@
                 }
             }
         }
+
+        Write-Progress -Id 2 -Activity 'Application de la métadonnée' -Completed
+
+        # ------------------------------------- ce qui n'a PAS été migré
+        # Un rapport qui ne liste que les réussites laisse croire à une copie
+        # exhaustive. Ces exclusions sont volontaires et documentées : elles
+        # doivent figurer dans le bilan, pas dans la mémoire de celui qui a
+        # écrit le moteur.
+        $nonMigre = [System.Collections.Generic.List[string]]::new()
+        $nonMigre.Add('Dossiers système (Forms, _vti_history, _catalogs) — recréés avec la bibliothèque')
+        $nonMigre.Add('Permissions uniques — étape distincte : Copy-SPMigrationPermission')
+        $nonMigre.Add('Liens de partage, étiquettes de rétention et de confidentialité')
+        $nonMigre.Add('Pages, composants WebPart, affichages de liste personnalisés')
+        $nonMigre.Add('Alertes, abonnements, corbeille')
+        if ($metadataFailed) {
+            $nonMigre.Add("Champs de métadonnée sur $metadataFailed élément(s) — voir le journal")
+        }
+        if ($fallbackUsed) {
+            $nonMigre.Add("Historique des versions de $fallbackUsed élément(s) passés par le repli local")
+        }
+
+        Write-SPMLog -Level INFO -Operation 'Migration' -Message (
+            "Non migré, par décision : $($nonMigre -join ' | ')"
+        )
 
         if ($Plan.Options.applyMetadata) {
             $niveau = if ($metadataFailed) { 'WARNING' } else { 'SUCCESS' }
@@ -441,6 +491,7 @@
             VersionsLost = $fallbackUsed
             MetadataApplied = $metadataApplied
             MetadataFailed = $metadataFailed
+            NotMigrated = $nonMigre.ToArray()
             Aborted = $false
             Reason = $null
             Duration = $duration

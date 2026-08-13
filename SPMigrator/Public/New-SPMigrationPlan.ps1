@@ -154,8 +154,19 @@
         allowLocalFallback = $false
     } -Provided (Get-SPMPlanValue $parsed 'options')
 
+    if (Get-SPMPlanValue (Get-SPMPlanValue $parsed 'options') 'throttle' | ForEach-Object { Get-SPMPlanValue $_ 'maxParallel' }) {
+        Write-SPMLog -Level WARNING -Operation 'Plan' -Message (
+            "'throttle.maxParallel' est présent dans le plan mais IGNORÉ : le moteur ne parallélise " +
+            'pas côté client. Retirez-le pour éviter de croire à un réglage de débit inexistant.'
+        )
+    }
+
     $throttle = Merge-SPMPlanSection -Defaults @{
-        maxParallel = 4
+        # maxParallel a été RETIRÉ. Il figurait ici, était documenté, et n'était
+        # lu par aucune ligne du moteur : la parallélisation repose entièrement
+        # sur l'asynchronisme du service. Une option qui ne fait rien laisse
+        # croire à un réglage de débit qui n'existe pas. Un plan qui la porte
+        # encore reste accepté — elle est simplement ignorée, et signalée.
         maxRetries = 6
         baseDelayMs = 1000
         maxDelayMs = 120000

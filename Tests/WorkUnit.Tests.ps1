@@ -231,6 +231,32 @@ Describe 'Options du plan — valeurs par défaut qui engagent le résultat' {
         $plan.Options.allowLocalFallback | Should -BeFalse
     }
 
+    It 'failOnCheckedOut vaut VRAI par défaut, et sera lu' {
+        # Cette option existait, était documentée, et n'était lue par aucune
+        # ligne du moteur. Une option qui ne fait rien est pire qu'absente.
+        $plan = New-Plan -SourceUrl 'https://contoso.sharepoint.com/sites/A/Documents' `
+            -DestinationUrl 'https://contoso.sharepoint.com/sites/B/Documents'
+        $plan.Validation.failOnCheckedOut | Should -BeTrue
+    }
+
+    It 'maxParallel a disparu des valeurs par défaut' {
+        # Le moteur ne parallélise pas côté client : laisser ce réglage laissait
+        # croire à un levier de débit inexistant.
+        $plan = New-Plan -SourceUrl 'https://contoso.sharepoint.com/sites/A/Documents' `
+            -DestinationUrl 'https://contoso.sharepoint.com/sites/B/Documents'
+        $plan.Throttle.PSObject.Properties.Name | Should -Not -Contain 'maxParallel'
+    }
+
+    It 'un plan qui porte encore maxParallel reste accepté' {
+        # Retirer une option ne doit pas casser les plans existants.
+        { New-SPMigrationPlan -InputObject @{
+                source = @{ type = 'sharepoint'; url = 'https://contoso.sharepoint.com/sites/A/Documents' }
+                destination = @{ url = 'https://contoso.sharepoint.com/sites/B/Documents' }
+                auth = @{ mode = 'interactive'; clientId = '00000000-0000-0000-0000-000000000000' }
+                options = @{ throttle = @{ maxParallel = 8 } }
+            } } | Should -Not -Throw
+    }
+
     It 'un plan peut redemander explicitement le mode asynchrone' {
         $plan = New-SPMigrationPlan -InputObject @{
             source = @{ type = 'sharepoint'; url = 'https://contoso.sharepoint.com/sites/A/Documents' }

@@ -327,6 +327,13 @@ Deux fichiers, deux rôles distincts :
   modèle « une source, une destination » ne connaît pas la notion de site.
 - **La montée en charge n'est pas éprouvée.** 63 éléments ne disent rien de 100 000 : le throttling
   n'apparaît qu'à l'échelle, et `Get-SPMStatistics` est resté à zéro retry.
+- **Aucune parallélisation côté client.** Le débit dépend du service. `throttle.maxParallel` a été
+  **retiré** du plan : il n'était lu par aucune ligne, et laissait croire à un levier qui n'existe
+  pas. Un plan qui le porte encore reste accepté, avec un avertissement.
+- **Ce que la migration ne transporte pas, et le dit** : dossiers système, permissions uniques
+  (`Copy-SPMigrationPermission`, étape distincte), liens de partage, étiquettes de rétention et de
+  confidentialité, pages et composants WebPart, affichages personnalisés, alertes, corbeille.
+  Cette liste figure dans le résultat de `Invoke-SPMigration` (`NotMigrated`) et dans le journal.
 - **Le repli local perd l'historique des versions.** `options.allowLocalFallback` autorise un
   téléchargement/téléversement quand la copie serveur est refusée sur un élément. Seule la version
   courante arrive alors — c'est une propriété du mécanisme, pas un réglage. Désactivé par défaut,

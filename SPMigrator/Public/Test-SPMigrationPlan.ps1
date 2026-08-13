@@ -177,11 +177,27 @@
 
                 # --- contraintes fichier ---
                 if (-not $item.IsFolder) {
+                    # L'état d'extraction n'était pas transmis : l'option
+                    # validation.failOnCheckedOut existait dans le plan, était
+                    # documentée, et n'était lue par aucune ligne. Une option
+                    # qui ne fait rien est pire qu'une option absente.
+                    $estExtrait = [bool]($item.PSObject.Properties['IsCheckedOut'] -and $item.IsCheckedOut)
+
                     $fileProblems = Test-SPMFileConstraint -Name $item.Name -SizeBytes $item.SizeBytes `
-                        -BlockedExtensions $blocked -AllowEmptyFile:([bool]$Plan.Validation.allowEmptyFiles)
+                        -BlockedExtensions $blocked -AllowEmptyFile:([bool]$Plan.Validation.allowEmptyFiles) `
+                        -IsCheckedOut:$estExtrait
                     foreach ($p in $fileProblems) {
                         if ($p -in $nameProblems) { continue }
-                        $findings.Add((New-SPMValidationFinding -Severity Error -Rule 'file' `
+
+                        # Un fichier extrait bloque ou avertit selon le plan :
+                        # son contenu non archivé ne partira pas, mais c'est à
+                        # l'exploitant de décider si cela justifie un arrêt.
+                        $severite = if ($p -match 'extrait|checked out') {
+                            if ($Plan.Validation.failOnCheckedOut) { 'Error' } else { 'Warning' }
+                        }
+                        else { 'Error' }
+
+                        $findings.Add((New-SPMValidationFinding -Severity $severite -Rule 'file' `
                                     -Message $p -Path $item.ServerRelativeUrl))
                     }
                 }
