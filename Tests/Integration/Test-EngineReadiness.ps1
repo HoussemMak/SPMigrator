@@ -174,8 +174,19 @@ try {
     $libTitle = & $mod { param($p, $c) Get-SPMListTitleForPath -ServerRelativeUrl $p -Connection $c } $dstPath $dstConn
 
     if (-not $libTitle) {
-        Add-Result '5' 'Bibliotheque de destination' 'ECHEC' `
-            'introuvable — posez le schema avant le contenu (Copy-SPSiteSchema)'
+        # Ne pas se contenter de « introuvable » : dire ce qui EXISTE permet de
+        # distinguer une bibliotheque absente d'une resolution defaillante.
+        $presentes = @(Invoke-SPMWithRetry -Operation 'lists/diag' -PassThruErrors -ScriptBlock {
+                Get-PnPList -Connection $dstConn -ErrorAction Stop
+            } | Where-Object { $_.BaseTemplate -eq 101 -and -not $_.Hidden } |
+                ForEach-Object { $_.Title })
+
+        $detail = if ($presentes.Count) {
+            "chemin cherche : $dstPath — bibliotheques presentes : $($presentes -join ', ')"
+        }
+        else { "chemin cherche : $dstPath — aucune bibliotheque lisible a destination" }
+
+        Add-Result '5' 'Bibliotheque de destination' 'ECHEC' $detail
     }
     else {
         $lib = Invoke-SPMWithRetry -Operation 'list/dst' -ScriptBlock {
@@ -252,48 +263,74 @@ else {
         Add-Result '8' 'Sonde de copie serveur' 'IGNORE' 'aucun fichier a la source'
     }
     else {
+        # Trois opérations distinctes, trois verdicts distincts. Les confondre
+        # faisait lire « Accès refusé » comme un bridage de l'API de copie,
+        # alors que le refus pouvait porter sur la création du dossier — un
+        # diagnostic radicalement différent.
+        $sondeSiteRel = $null
+        $dossierCree = $false
+
         try {
             $sondeSiteRel = & $mod { param($p, $c)
                 Get-SPMSiteRelativePath -ServerRelativeUrl $p -Connection $c
             } $sondeServeur $dstConn
-            Invoke-SPMWithRetry -Operation 'Resolve-PnPFolder/sonde' -ScriptBlock {
+
+            Invoke-SPMWithRetry -Operation 'Resolve-PnPFolder/sonde' -MaxRetries 0 -ScriptBlock {
                 Resolve-PnPFolder -SiteRelativePath $sondeSiteRel -Connection $dstConn -ErrorAction Stop
             } | Out-Null
 
-            Invoke-SPMWithRetry -Operation 'Copy-PnPFile/sonde' -MaxRetries 0 -ScriptBlock {
-                Copy-PnPFile -SourceUrl $cobaye.ServerRelativeUrl -TargetUrl $sondeServeur `
-                    -Force -Connection $srcConn -ErrorAction Stop
-            } | Out-Null
-
-            Add-Result '8' 'Sonde de copie serveur' 'OK' `
-                "API autorisee sur « $($cobaye.Name) » — versions recuperables"
+            $dossierCree = $true
+            Add-Result '8a' 'Creation du dossier sonde' 'OK' $sondeSiteRel
         }
         catch {
             $msg = ($_.Exception.Message -split [char]10)[0]
-            $verdict = if ($msg -match 'Unauthorized|Access denied|Acces refuse|403') {
-                'REFUSEE par le tenant — versions non recuperables sans consentement admin'
-            }
-            else { "echec : $msg" }
-            Add-Result '8' 'Sonde de copie serveur' 'ECHEC' $verdict
+            Add-Result '8a' 'Creation du dossier sonde' 'ECHEC' "$msg  (chemin : $sondeSiteRel)"
         }
-        finally {
-            # Split-Path travaille en séparateurs Windows : sur un chemin
-            # SharePoint il rendait « Admin\_sonde_… » puis un parent faux, et
-            # la suppression laissait le dossier sonde derrière elle. On découpe
-            # sur la barre oblique, seul séparateur qui a cours ici.
+
+        if ($dossierCree) {
+            try {
+                Invoke-SPMWithRetry -Operation 'Copy-PnPFile/sonde' -MaxRetries 0 -ScriptBlock {
+                    Copy-PnPFile -SourceUrl $cobaye.ServerRelativeUrl -TargetUrl $sondeServeur `
+                        -Force -Connection $srcConn -ErrorAction Stop
+                } | Out-Null
+
+                Add-Result '8b' 'Copie serveur-a-serveur' 'OK' `
+                    "API autorisee sur « $($cobaye.Name) » — versions recuperables"
+            }
+            catch {
+                $msg = ($_.Exception.Message -split [char]10)[0]
+                $verdict = if ($msg -match 'Unauthorized|Access denied|Acces refuse|Accès refusé|403') {
+                    "REFUSEE par le tenant sur « $($cobaye.Name) » — versions non recuperables"
+                }
+                else { "echec sur « $($cobaye.Name) » : $msg" }
+                Add-Result '8b' 'Copie serveur-a-serveur' 'ECHEC' $verdict
+            }
+        }
+        else {
+            Add-Result '8b' 'Copie serveur-a-serveur' 'IGNORE' 'sans dossier cible, la copie ne prouve rien'
+        }
+
+        # Nettoyage. Split-Path travaille en séparateurs Windows : sur un chemin
+        # SharePoint il produisait un parent faux, et le dossier sonde restait.
+        # On découpe sur la barre oblique, seul séparateur qui a cours ici.
+        if (-not $dossierCree) {
+            Add-Result '8c' 'Suppression du dossier sonde' 'IGNORE' 'rien n a ete cree'
+        }
+        else {
             try {
                 $parent = ''
                 if ($sondeSiteRel.Contains('/')) {
                     $parent = $sondeSiteRel.Substring(0, $sondeSiteRel.LastIndexOf('/'))
                 }
-                Invoke-SPMWithRetry -Operation 'Remove-PnPFolder/sonde' -ScriptBlock {
+                Invoke-SPMWithRetry -Operation 'Remove-PnPFolder/sonde' -MaxRetries 0 -ScriptBlock {
                     Remove-PnPFolder -Name $sondeNom -Folder $parent -Force `
                         -Connection $dstConn -ErrorAction Stop
                 } | Out-Null
+                Add-Result '8c' 'Suppression du dossier sonde' 'OK' 'destination laissee intacte'
             }
             catch {
-                Write-Host "  Dossier sonde NON supprime : $sondeServeur" -ForegroundColor Yellow
-                Write-Host "  ($(($_.Exception.Message -split [char]10)[0]))" -ForegroundColor DarkGray
+                Add-Result '8c' 'Suppression du dossier sonde' 'AVERTISSEMENT' `
+                    "a supprimer a la main : $sondeServeur — $(($_.Exception.Message -split [char]10)[0])"
             }
         }
     }

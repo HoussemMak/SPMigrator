@@ -131,8 +131,32 @@ function Get-SPMListTitleForPath {
         [Parameter(Mandatory)]$Connection
     )
 
+    # ------------------------------------------------------------------------
+    # Voie directe : ListPipeBind accepte le titre, l'identifiant OU l'URL
+    # relative au site. Pour « /sites/B/Admin », le premier segment — « Admin »
+    # — suffit à résoudre la liste, sans énumérer tout le site ni dépendre de
+    # ce que -Includes daigne charger.
+    # ------------------------------------------------------------------------
+    $siteRelative = Get-SPMSiteRelativePath -ServerRelativeUrl $ServerRelativeUrl -Connection $Connection
+    if ($siteRelative) {
+        $segments = @($siteRelative.Split('/') | Where-Object { $_ })
+        # Une liste vit sous « Lists/<nom> » ; une bibliothèque à la racine du site.
+        $candidats = @(
+            if ($segments.Count -ge 2 -and $segments[0] -eq 'Lists') { "Lists/$($segments[1])" }
+            if ($segments.Count -ge 1) { $segments[0] }
+        )
+
+        foreach ($candidat in $candidats) {
+            $direct = Invoke-SPMWithRetry -Operation 'list/byUrl' -PassThruErrors -ScriptBlock {
+                Get-PnPList -Identity $candidat -Connection $Connection -ErrorAction Stop
+            }
+            if ($direct) { return $direct.Title }
+        }
+    }
+
+    # Voie de repli : énumérer et comparer les racines.
     $lists = @(Invoke-SPMWithRetry -Operation 'lists/resolve' -PassThruErrors -ScriptBlock {
-            Get-PnPList -Includes RootFolder, DefaultViewUrl -Connection $Connection -ErrorAction Stop
+            Get-PnPList -Includes RootFolder -Connection $Connection -ErrorAction Stop
         })
 
     $best = $null
