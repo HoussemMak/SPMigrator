@@ -712,7 +712,12 @@ function Get-SPMListItemByPath {
         [string]$FolderServerRelativeUrl,
         [string[]]$Fields,
         $Connection,
-        [int]$RowLimit = 2
+        [int]$RowLimit = 2,
+
+        # Rend le PREMIER homonyme au lieu de refuser. C'était le comportement
+        # par défaut, et il est dangereux là où le résultat sert à écrire :
+        # sur dix « Rapport.docx », neuf fois sur dix ce n'était pas le bon.
+        [switch]$AllowAmbiguous
     )
 
     $safeLeaf = [System.Security.SecurityElement]::Escape($LeafName)
@@ -741,8 +746,20 @@ function Get-SPMListItemByPath {
     if (-not $items) { return $null }
     if ($items -is [array]) {
         if ($items.Count -gt 1) {
+            # La requête est en Scope='RecursiveAll' : sans dossier parent, le
+            # même nom de feuille se retrouve à tous les étages de la
+            # bibliothèque. Retourner « le premier » revient à désigner un
+            # élément au hasard — acceptable pour une lecture, jamais pour une
+            # écriture de permissions.
+            if (-not $AllowAmbiguous) {
+                Write-SPMLog -Level ERROR -Operation 'Get-SPMListItemByPath' -Message (
+                    "$($items.Count) éléments portent le nom '$LeafName' dans '$List' : refus de choisir. " +
+                    'Précisez -FolderServerRelativeUrl.'
+                )
+                return $null
+            }
             Write-SPMLog -Level WARNING -Operation 'Get-SPMListItemByPath' -Message (
-                "$($items.Count) éléments portent le nom '$LeafName' dans '$List' — le premier est retourné"
+                "$($items.Count) éléments portent le nom '$LeafName' dans '$List' — le premier est retourné (-AllowAmbiguous)"
             )
         }
         return $items[0]

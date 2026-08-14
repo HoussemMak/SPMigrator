@@ -56,6 +56,10 @@
 
         [switch]$SkipPreflight,
 
+        # Table de correspondance d'identités, utilisée par le report des
+        # permissions quand les principaux diffèrent entre les deux tenants.
+        [string]$IdentityMapPath,
+
         # Fait mesurer au pré-vol ce que le tenant autorise — copie serveur
         # comprise — au lieu de le découvrir sur la première unité. Écrit un
         # dossier temporaire à destination, supprimé ensuite.
@@ -479,6 +483,40 @@
 
         Write-Progress -Id 2 -Activity 'Application de la métadonnée' -Completed
 
+        # ------------------------------------------------------ permissions
+        # options.preservePermissions existait dans le plan, était documentée, et
+        # n'était lue que pour émettre un avertissement : la commande n'était
+        # appelée que depuis le menu. Une option qui ne fait rien est pire qu'une
+        # option absente — elle fait croire au travail accompli.
+        $permissions = $null
+        if ($Plan.Options.preservePermissions -and $srcConnection -and $destConnection -and $migrees.Count) {
+            $libSource = Get-SPMListTitleForPath -ServerRelativeUrl (Get-SPMServerRelativePath -Url $Plan.Source.Url) `
+                -Connection $srcConnection
+            $libCible = Get-SPMListTitleForPath -ServerRelativeUrl $units[0].Target -Connection $destConnection
+
+            if (-not $libSource -or -not $libCible) {
+                Write-SPMLog -Level WARNING -Operation 'Permissions' -Message (
+                    'Bibliothèques non identifiées : permissions NON reportées. ' +
+                    'Les éléments à héritage rompu restent sur les droits du parent à destination.'
+                )
+            }
+            else {
+                $permissions = Copy-SPMigrationPermission `
+                    -SourceSiteUrl (Get-SPMSiteUrlFromResourceUrl -Url $Plan.Source.Url) `
+                    -TargetSiteUrl (Get-SPMSiteUrlFromResourceUrl -Url $Plan.Destination.Url) `
+                    -SourceList $libSource -TargetList $libCible `
+                    -SourceConnection $srcConnection -DestinationConnection $destConnection `
+                    -IdentityMapPath $IdentityMapPath -Confirm:$false -WhatIf:$WhatIfPreference
+
+                if (-not $permissions.Ok) {
+                    Write-SPMLog -Level ERROR -Operation 'Permissions' -Message (
+                        "Report des permissions INCOMPLET : $($permissions.Failures.Count) échec(s), " +
+                        "$($permissions.Surplus.Count) surplus de droit. La destination ne reflète pas la source."
+                    )
+                }
+            }
+        }
+
         # ------------------------------------- ce qui n'a PAS été migré
         # Un rapport qui ne liste que les réussites laisse croire à une copie
         # exhaustive. Ces exclusions sont volontaires et documentées : elles
@@ -486,7 +524,15 @@
         # écrit le moteur.
         $nonMigre = [System.Collections.Generic.List[string]]::new()
         $nonMigre.Add('Dossiers système (Forms, _vti_history, _catalogs) — recréés avec la bibliothèque')
-        $nonMigre.Add('Permissions uniques — étape distincte : Copy-SPMigrationPermission')
+        if (-not $Plan.Options.preservePermissions) {
+            $nonMigre.Add('Permissions uniques — options.preservePermissions est à faux')
+        }
+        elseif ($permissions) {
+            $nonMigre.Add(
+                "Permissions : $($permissions.Applied) appliquée(s), $($permissions.Failures.Count) échec(s), " +
+                "$($permissions.Surplus.Count) surplus de droit"
+            )
+        }
         $nonMigre.Add('Liens de partage et étiquettes de confidentialité')
         $nonMigre.Add('Pages, composants WebPart, affichages de liste personnalisés')
         $nonMigre.Add('Alertes, abonnements, corbeille')
@@ -591,6 +637,7 @@
             MetadataFailed = $metadataFailed
             LabelsReapplied = $labelsApplied
             RecordsNotRestored = $recordsLost
+            Permissions = $permissions
             NotMigrated = $nonMigre.ToArray()
             Aborted = $false
             Reason = $null

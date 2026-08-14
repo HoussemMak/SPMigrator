@@ -28,6 +28,7 @@ SPMigrator prend le problème autrement :
 | Échec à 80 % | tout recommencer | `-Resume` reprend où ça s'est arrêté |
 | Validation avant lancement | aucune | pré-vol : URL, noms, tailles, extensions |
 | Ce que le tenant autorise | découvert au premier échec | **mesuré avant** : copie serveur, droits, destination |
+| Permissions uniques | option sans effet | reportées par le moteur : héritage rompu comme à la source, surplus de droit rapporté |
 | Étiquettes de rétention | perdues sans un mot | comptées au pré-vol, réappliquées après copie |
 | Enregistrements déclarés | perdus sans un mot | **nommés** : non restaurables, à redéclarer |
 | Simulation | impossible | `-WhatIf` sur toute écriture |

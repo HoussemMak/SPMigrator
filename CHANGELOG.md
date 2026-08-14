@@ -5,6 +5,37 @@ Versionnement sémantique.
 
 ## [Non publié]
 
+### Les permissions, branchées — et d'abord rendues sûres
+
+`Copy-SPMigrationPermission` n'était appelée que depuis le menu, et
+`options.preservePermissions` n'était lue nulle part sauf pour émettre un avertissement : l'option
+n'avait **aucun effet**. Mais le danger n'était pas l'absence de câblage. La commande cherchait
+l'élément homologue **par nom de feuille seul**, dans une requête `Scope='RecursiveAll'` : sur dix
+« Rapport.docx », le premier trouvé gagnait, avec un simple avertissement. La brancher telle quelle
+aurait donné des droits au mauvais document.
+
+**Désigner l'élément, ou refuser.** Le dossier parent de la source est transposé vers la
+destination (`/sites/A/Documents/Equipe` → `/sites/B/Cible/Equipe`) et sert à lever l'ambiguïté.
+`Get-SPMListItemByPath` ne rend plus « le premier » quand plusieurs éléments répondent : il refuse,
+et `-AllowAmbiguous` rétablit l'ancien comportement pour qui le veut. Un homologue introuvable ou
+ambigu est un **échec** de l'élément, pas un avertissement.
+
+**Rompre l'héritage, comme la source.** Ces éléments-là avaient des permissions propres ; les
+ajouter sans rompre l'héritage donnait les droits du parent **plus** ceux de la source. L'héritage
+est donc rompu et les attributions remises à plat. `-BreakInheritance` devient sans effet : ce
+n'était pas une option, c'était la définition de « reporter les permissions ».
+
+**Relire et dénoncer le surplus.** Après application, les droits de destination sont comparés à
+ceux de la source. Tout principal ou rôle en trop est rapporté comme **erreur** : une destination
+plus permissive que l'original est le seul résultat pire qu'une permission manquante, et le seul
+qui ne se voit pas.
+
+Un défaut trouvé en écrivant les tests : `Get-SPMUnmappedIdentity` rend un scalaire quand une seule
+identité n'est pas mappée, et `.Count` échoue alors en mode strict — le bilan tombait exactement
+dans le cas où il avait le plus à dire.
+
+267 tests (9 neufs), 0 échec, couverture 58,7 %.
+
 ### Rétention, enregistrements, modération : bloquer ou reporter, jamais détruire en silence
 
 `_ComplianceTag`, `_IsRecord`, `_ModerationStatus` figuraient dans la liste des champs qu'on ne

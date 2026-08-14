@@ -81,9 +81,14 @@
         }
 
         if ($Plan.Options.preservePermissions) {
+            $findings.Add((New-SPMValidationFinding -Severity Info -Rule 'options.preservePermissions' `
+                        -Message 'Les permissions uniques seront reportées après le transfert : héritage rompu comme à la source, attributions remises à plat, surplus de droit rapporté.' `
+                        -Remediation 'Fournissez -IdentityMapPath si les principaux diffèrent entre les deux tenants ; sans table, les identités source sont réutilisées telles quelles.'))
+        }
+        else {
             $findings.Add((New-SPMValidationFinding -Severity Warning -Rule 'options.preservePermissions' `
-                        -Message 'La préservation des permissions est activée : elle est appliquée après le transfert et suppose que les principaux existent à destination.' `
-                        -Remediation 'Fournissez une table de correspondance utilisateurs si les identités diffèrent entre les tenants.'))
+                        -Message 'preservePermissions = false : les éléments à héritage rompu arriveront sur les droits du dossier parent, donc potentiellement visibles de plus de monde qu''à la source.' `
+                        -Remediation 'Passez preservePermissions à true, ou assumez explicitement cet écart de droits.'))
         }
 
         if (-not $Plan.Options.preserveVersions) {
