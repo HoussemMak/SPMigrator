@@ -5,6 +5,38 @@ Versionnement sémantique.
 
 ## [0.2.0]
 
+### Quarantaine, affichages, et des promesses qu'on peut tenir
+
+**Le pré-vol était binaire.** Chaque anomalie produisait une erreur, et le moteur annulait dès la
+première. Sur des dizaines de milliers de fichiers il y aura toujours un `~$brouillon.docx` : la
+seule échappatoire était `-SkipPreflight`, qui désactive **tous** les contrôles, y compris celui de
+la longueur d'URL — une porte de sortie plus coûteuse que le problème qu'elle contourne.
+
+`validation.onError = 'exclude'` met l'élément fautif en quarantaine : écarté du lot, inscrit dans
+un fichier `.quarantine.ndjson` **avec son motif**, compté dans le bilan, et le reste part. Un
+compteur seul ne permettrait pas de reprendre le travail écarté.
+
+La quarantaine a une limite, et elle est délibérée : une erreur qui ne porte sur **aucun élément** —
+source vide, copie serveur refusée, étiquettes de rétention — ne s'écarte pas. Elle condamne le lot
+entier, parce que l'exclure reviendrait à migrer en ignorant le motif de l'arrêt.
+
+**Les affichages suivent la bibliothèque.** `New-PnPList` ne crée que l'affichage par défaut : une
+migration fidèle au fichier près pouvait rendre une bibliothèque méconnaissable à l'écran. Colonnes,
+tri, filtre et seuil sont recopiés ; un affichage refusé n'emporte pas les suivants.
+
+**Ce qui reste derrière est nommé.** Quatre étages du code filtrent `BaseTemplate 101` : listes
+personnalisées, calendriers et listes de tâches n'étaient ni migrés, ni inventoriés, **ni
+signalés**. Le silence était le vrai défaut — « migration terminée » ne laisse pas soupçonner qu'un
+calendrier d'équipe est resté en arrière. Ils figurent désormais dans le résultat et dans le journal.
+
+**Et la description du module dit maintenant ce qu'elle peut soutenir.** Elle promettait
+« historique de versions et authorship préservés ». L'authorship est mesuré, par relecture, sur 63
+éléments. L'historique des versions ne l'est pas : il repose sur le contrat de l'API, et les
+fichiers de cette migration n'avaient qu'une version. La distinction est désormais écrite dans le
+manifeste et dans le README, avec la commande qui permet de la lever sur son propre tenant.
+
+285 tests (10 neufs), 0 échec, couverture 66,8 %.
+
 ### La preuve de fidélité entre dans le module
 
 La seule comparaison réelle entre source et destination vivait dans un script hors module, et

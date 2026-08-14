@@ -276,6 +276,133 @@ function Copy-SPMLibrarySetting {
     }
 }
 
+function Copy-SPMLibraryView {
+    <#
+    .SYNOPSIS
+        Recopie les affichages personnalisés d'une bibliothèque.
+
+    .DESCRIPTION
+        `New-PnPList` ne crée que l'affichage par défaut. Les vues d'une
+        bibliothèque — leurs colonnes, leur tri, leur filtre, leur seuil — sont
+        pourtant ce par quoi les utilisateurs voient leur contenu : une
+        migration fidèle au fichier près qui rend une bibliothèque
+        méconnaissable à l'écran a raté quelque chose.
+
+        Une vue refusée n'interrompt pas les suivantes, et l'affichage par
+        défaut n'est jamais recréé — il existe déjà.
+
+    .OUTPUTS
+        Objet { Added, Skipped, Problems }.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][string]$LibraryTitle,
+        [Parameter(Mandatory)]$SourceConnection,
+        [Parameter(Mandatory)]$DestinationConnection
+    )
+
+    $problems = [System.Collections.Generic.List[string]]::new()
+
+    $srcViews = @(Invoke-SPMWithRetry -Operation "views/src/$LibraryTitle" -PassThruErrors -ScriptBlock {
+            Get-PnPView -List $LibraryTitle -Connection $SourceConnection -ErrorAction Stop
+        })
+    $dstViews = @(Invoke-SPMWithRetry -Operation "views/dst/$LibraryTitle" -PassThruErrors -ScriptBlock {
+            Get-PnPView -List $LibraryTitle -Connection $DestinationConnection -ErrorAction Stop
+        })
+
+    $existants = @($dstViews | ForEach-Object { "$($_.Title)" })
+    $lire = {
+        param($vue, $nom)
+        $p = $vue.PSObject.Properties[$nom]
+        if (-not $p) { return $null }
+        try { return $p.Value } catch { return $null }
+    }
+
+    $added = 0
+    $candidates = @($srcViews | Where-Object {
+            $titre = "$($_.Title)"
+            $titre -and $titre -notin $existants -and -not (& $lire $_ 'Hidden')
+        })
+
+    foreach ($vue in $candidates) {
+        $titre = "$($vue.Title)"
+        if (-not $PSCmdlet.ShouldProcess("$LibraryTitle :: $titre", 'Créer l''affichage')) { continue }
+
+        try {
+            $champs = @(& $lire $vue 'ViewFields')
+            $splat = @{
+                List = $LibraryTitle
+                Title = $titre
+                Connection = $DestinationConnection
+                ErrorAction = 'Stop'
+            }
+            if ($champs.Count) { $splat.Fields = $champs }
+
+            $requete = & $lire $vue 'ViewQuery'
+            if ($requete) { $splat.Query = "$requete" }
+
+            $limite = & $lire $vue 'RowLimit'
+            if ($limite) { $splat.RowLimit = [uint32]$limite }
+
+            if (& $lire $vue 'DefaultView') { $splat.SetAsDefault = $true }
+
+            Invoke-SPMWithRetry -Operation "Add-PnPView/$LibraryTitle/$titre" -MaxRetries 1 -ScriptBlock {
+                Add-PnPView @splat
+            } | Out-Null
+            $added++
+        }
+        catch {
+            $message = ($_.Exception.Message -split [char]10)[0]
+            $problems.Add("affichage « $titre » non recréé — $message")
+            Write-SPMLog -Level WARNING -Operation 'Schema' -Message (
+                "$LibraryTitle : affichage « $titre » non recréé — $message"
+            )
+        }
+    }
+
+    return [pscustomobject]@{
+        Added = $added
+        Skipped = $candidates.Count - $added
+        Problems = $problems.ToArray()
+    }
+}
+
+function Get-SPMOutOfScopeList {
+    <#
+    .SYNOPSIS
+        Listes du site que le moteur ne migre PAS.
+
+    .DESCRIPTION
+        Quatre étages du code filtrent `BaseTemplate -eq 101`. Listes
+        personnalisées, calendriers, listes de tâches et les pièces jointes de
+        leurs éléments ne sont donc ni migrés, ni inventoriés, **ni signalés**.
+        Le silence est le vrai défaut : un exploitant qui lit « migration
+        terminée » n'a aucune raison de soupçonner qu'un calendrier d'équipe est
+        resté derrière.
+
+    .OUTPUTS
+        Objets { Title, Template, ItemCount }.
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param([Parameter(Mandatory)]$Connection)
+
+    $lists = @(Invoke-SPMWithRetry -Operation 'lists/scope' -PassThruErrors -ScriptBlock {
+            Get-PnPList -Connection $Connection -ErrorAction Stop
+        })
+
+    @($lists |
+            Where-Object { $_.BaseTemplate -ne 101 -and -not $_.Hidden -and $_.Title -notin $script:SPMSystemLibrary } |
+            ForEach-Object {
+                [pscustomobject]@{
+                    Title = "$($_.Title)"
+                    Template = "$($_.BaseTemplate)"
+                    ItemCount = $_.ItemCount
+                }
+            })
+}
+
 function Copy-SPMLibraryField {
     <#
     .SYNOPSIS

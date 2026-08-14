@@ -10,10 +10,18 @@
 Moteur de migration SharePoint Online piloté par plan déclaratif.
 
 Utilise les travaux de copie serveur-à-serveur (Copy-PnPFile / Copy-PnPFolder) plutôt qu'un
-cycle download/upload : historique de versions et authorship préservés.
-Fournit une validation pré-vol, un état persistant avec reprise, un mode
-incrémental, une résilience au throttling (HTTP 429 / Retry-After) et des
-rapports exploitables (NDJSON + HTML).
+cycle download/upload, afin de conserver l'historique de versions que ce cycle détruit.
+
+CE QUI EST MESURE : dates, auteurs, types de contenu et colonnes sont relus a destination
+et compares apres ecriture, sur une migration reelle de 63 elements. La preservation de
+l'HISTORIQUE DES VERSIONS repose sur le contrat de l'API et n'a pas encore ete verifiee
+contre un tenant par ce projet : les fichiers de cette migration n'avaient qu'une version.
+Test-SPMigrationFidelity est l'instrument prevu pour la trancher.
+
+Fournit une validation pre-vol, une sonde de capacite du tenant, un etat persistant avec
+reprise, un mode incremental, une resilience au throttling (HTTP 429 / Retry-After), le
+report des permissions uniques, la reapplication des etiquettes de retention, et des
+rapports qui bornent explicitement ce qu'ils n'ont pas mesure.
 '@
 
     PowerShellVersion = '7.4'

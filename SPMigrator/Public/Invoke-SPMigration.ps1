@@ -112,6 +112,10 @@
 
         $useIncremental = $Incremental -or [bool]$Plan.Options.incremental
 
+        # Chemins écartés par le pré-vol et non transférés. Renseigné seulement
+        # en mode quarantaine ; comparé en minuscules, comme les clés d'état.
+        $quarantaine = [System.Collections.Generic.HashSet[string]]::new()
+
         # ------------------------------------------------------------ pré-vol
         $preflight = $null
         if (-not $SkipPreflight) {
@@ -124,16 +128,41 @@
                 )
             }
             if (-not $preflight.Ok) {
-                Write-SPMLog -Level ERROR -Operation 'Migration' -Message (
-                    "Pré-vol en échec : $($preflight.ErrorCount) erreur(s) bloquante(s). Migration annulée."
-                )
-                return [pscustomobject]@{
-                    Succeeded = 0; Failed = 0; Skipped = 0
-                    Aborted = $true
-                    Reason = 'Pré-vol en échec'
-                    Duration = (Get-Date) - $started
-                    StatePath = $StatePath
-                    Findings = $preflight.Findings
+                # QUARANTAINE. Sur des dizaines de milliers de fichiers, il y
+                # aura toujours un « ~$brouillon.docx ». Tout arrêter pour lui,
+                # ou passer -SkipPreflight — donc désactiver AUSSI le contrôle
+                # des 400 caractères —, sont deux mauvaises réponses.
+                $bloquants = @($preflight.Findings | Where-Object Severity -eq 'Error')
+                $surElement = @($bloquants | Where-Object { $_.PSObject.Properties['Path'] -and $_.Path })
+                $surLePlan = @($bloquants | Where-Object { -not ($_.PSObject.Properties['Path'] -and $_.Path) })
+
+                if ("$($Plan.Validation.onError)" -eq 'exclude' -and -not $surLePlan.Count) {
+                    foreach ($f in $surElement) { [void]$quarantaine.Add("$($f.Path)".ToLowerInvariant()) }
+
+                    Write-SPMLog -Level WARNING -Operation 'Migration' -Message (
+                        "$($quarantaine.Count) élément(s) mis en QUARANTAINE (validation.onError = 'exclude') : " +
+                        'ils sont écartés du lot, listés dans un fichier dédié, et la migration continue.'
+                    )
+                }
+                else {
+                    # Une erreur qui ne porte sur aucun élément — source vide,
+                    # copie serveur refusée, étiquettes de rétention — ne
+                    # s'écarte pas : elle condamne le lot entier. L'exclure
+                    # reviendrait à migrer en ignorant le motif de l'arrêt.
+                    $motif = if ($surLePlan.Count) {
+                        "$($surLePlan.Count) erreur(s) portent sur le plan lui-même, pas sur un élément : la quarantaine ne s'y applique pas"
+                    }
+                    else { "$($preflight.ErrorCount) erreur(s) bloquante(s)" }
+
+                    Write-SPMLog -Level ERROR -Operation 'Migration' -Message "Pré-vol en échec : $motif. Migration annulée."
+                    return [pscustomobject]@{
+                        Succeeded = 0; Failed = 0; Skipped = 0
+                        Aborted = $true
+                        Reason = "Pré-vol en échec — $motif"
+                        Duration = (Get-Date) - $started
+                        StatePath = $StatePath
+                        Findings = $preflight.Findings
+                    }
                 }
             }
         }
@@ -196,6 +225,49 @@
                     'Traitez-les avant de considérer la migration comme complète.'
                 )
             }
+        }
+
+        # ------------------------------------------------------- quarantaine
+        # L'exclusion a lieu APRÈS l'éclatement en unités : le pré-vol désigne
+        # des éléments, pas des racines. Écarter avant reviendrait à perdre
+        # tout le sous-arbre d'un dossier fautif.
+        $ecartes = 0
+        if ($quarantaine.Count) {
+            $retenues = [System.Collections.Generic.List[object]]::new()
+            $exclues = [System.Collections.Generic.List[object]]::new()
+
+            foreach ($unit in $units) {
+                if ($quarantaine.Contains("$($unit.Source)".ToLowerInvariant())) { $exclues.Add($unit) }
+                else { $retenues.Add($unit) }
+            }
+
+            $units = $retenues.ToArray()
+            $ecartes = $exclues.Count
+
+            $fichierQuarantaine = [System.IO.Path]::ChangeExtension($StatePath, $null) + 'quarantine.ndjson'
+            $dir = Split-Path -Parent $fichierQuarantaine
+            if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+
+            # Un fichier, une ligne par élément écarté, avec le motif. Un
+            # compteur seul ne permettrait pas de reprendre le travail.
+            $lignes = foreach ($u in $exclues) {
+                $motifs = @($preflight.Findings |
+                        Where-Object { $_.Severity -eq 'Error' -and "$($_.Path)".ToLowerInvariant() -eq "$($u.Source)".ToLowerInvariant() } |
+                        ForEach-Object { "$($_.Rule) : $($_.Message)" })
+                $ligne = [ordered]@{
+                    ts = (Get-Date).ToString('o')
+                    source = $u.Source
+                    target = $u.Target
+                    kind = "$($u.Kind)"
+                    reasons = $motifs
+                }
+                $ligne | ConvertTo-Json -Compress -Depth 4
+            }
+            Set-Content -LiteralPath $fichierQuarantaine -Value $lignes -Encoding utf8
+
+            Write-SPMLog -Level WARNING -Operation 'Migration' -Message (
+                "$ecartes unité(s) écartée(s) et NON transférée(s) : $fichierQuarantaine"
+            )
         }
 
         Write-SPMLog -Level INFO -Operation 'Migration' -Message "$($units.Count) unité(s) de travail à traiter"
@@ -563,6 +635,9 @@
         if ($metadataFailed) {
             $nonMigre.Add("Champs de métadonnée sur $metadataFailed élément(s) — voir le journal")
         }
+        if ($ecartes) {
+            $nonMigre.Add("$ecartes élément(s) EN QUARANTAINE — refusés par le pré-vol, voir le fichier .quarantine.ndjson")
+        }
         if ($recordsLost) {
             # Un enregistrement se DÉCLARE, il ne s'écrit pas : le passer sous
             # silence ferait croire à une copie conforme d'un document qui a
@@ -663,6 +738,7 @@
             RecordsNotRestored = $recordsLost
             Permissions = $permissions
             Fidelity = $fidelite
+            Quarantined = $ecartes
             NotMigrated = $nonMigre.ToArray()
             Aborted = $false
             Reason = $null

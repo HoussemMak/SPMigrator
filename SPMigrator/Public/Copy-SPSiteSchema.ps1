@@ -95,7 +95,7 @@
     foreach ($lib in $libs) {
         $title = $lib.Title
         $row = [ordered]@{
-            Library = $title; Action = 'inchangée'; FieldsAdded = 0
+            Library = $title; Action = 'inchangée'; FieldsAdded = 0; ViewsAdded = 0
             Versioning = '-'; Settings = '-'; Url = '-'; Problems = @()
         }
 
@@ -188,6 +188,14 @@
             $row.FieldsAdded = $ajout.Added
             $row.Problems += $ajout.Problems
             foreach ($p in $ajout.Problems) { $problems.Add("$title : $p") }
+
+            # Les affichages : une bibliothèque fidèle au fichier près mais
+            # méconnaissable à l'écran a raté quelque chose.
+            $vues = Copy-SPMLibraryView -LibraryTitle $title -SourceConnection $srcConn `
+                -DestinationConnection $dstConn -WhatIf:$WhatIfPreference
+            $row.ViewsAdded = $vues.Added
+            $row.Problems += $vues.Problems
+            foreach ($p in $vues.Problems) { $problems.Add("$title : $p") }
         }
 
         $rows.Add([pscustomobject]$row)
@@ -200,6 +208,17 @@
     $simulated = @($rows | Where-Object Action -eq 'simulée').Count
     $failed = @($rows | Where-Object { "$($_.Action)" -like 'ÉCHEC*' }).Count
 
+    # Ce que ce chemin ne migre PAS. Quatre étages du code filtrent
+    # BaseTemplate 101 : listes personnalisées, calendriers et listes de tâches
+    # restent derrière. Ne pas les nommer, c'est laisser croire à une copie
+    # exhaustive du site.
+    $horsPerimetre = @(Get-SPMOutOfScopeList -Connection $srcConn)
+    foreach ($l in $horsPerimetre) {
+        Write-SPMLog -Level WARNING -Operation 'Schema' -Message (
+            "HORS PÉRIMÈTRE — non migrée : « $($l.Title) » (modèle $($l.Template), $($l.ItemCount) élément(s))"
+        )
+    }
+
     $result = [pscustomobject]@{
         Ok = ($failed -eq 0)
         Libraries = $rows.ToArray()
@@ -207,6 +226,8 @@
         Simulated = $simulated
         Skipped = @($rows | Where-Object Action -eq 'inchangée').Count
         FieldsAdded = ($rows | Measure-Object FieldsAdded -Sum).Sum
+        ViewsAdded = ($rows | Measure-Object ViewsAdded -Sum).Sum
+        NotMigrated = $horsPerimetre
         Problems = $problems.ToArray()
     }
 
@@ -219,7 +240,8 @@
     }
     else {
         "Schéma : $created créée(s), $($result.Skipped) déjà présente(s), " +
-        "$($result.FieldsAdded) colonne(s) ajoutée(s), $failed échec(s)"
+        "$($result.FieldsAdded) colonne(s) et $($result.ViewsAdded) affichage(s) ajouté(s), $failed échec(s)" +
+        $(if ($horsPerimetre.Count) { ", $($horsPerimetre.Count) liste(s) HORS PÉRIMÈTRE" })
     }
 
     Write-SPMLog -Level $(if ($result.Ok) { 'SUCCESS' } else { 'WARNING' }) -Operation 'Schema' -Message $resume

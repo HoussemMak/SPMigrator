@@ -20,8 +20,8 @@ SPMigrator prend le problème autrement :
 | | Script de migration typique | SPMigrator |
 |---|---|---|
 | Transfert | download → disque → upload | travail de copie **serveur-à-serveur** |
-| Historique des versions | perdu | **préservé** |
-| Created / Modified / Author / Editor | écrasés par la date du jour | **préservés** |
+| Historique des versions | perdu | conservé par l'API — **pas encore mesuré contre un tenant**, voir la réserve ci-dessous |
+| Created / Modified / Author / Editor | écrasés par la date du jour | **préservés, mesurés par relecture** |
 | HTTP 429 / Retry-After | non géré → migration en échec | backoff exponentiel + jitter ; le `Retry-After` du serveur prime sur notre plafond |
 | Jeton expiré en cours de route | toutes les unités restantes en échec | connexion rouverte, unité rejouée |
 | Réglages de bibliothèque | versionnage, parfois | les sept réglages posés **même à faux**, puis relus |
@@ -33,6 +33,33 @@ SPMigrator prend le problème autrement :
 | Enregistrements déclarés | perdus sans un mot | **nommés** : non restaurables, à redéclarer |
 | Simulation | impossible | `-WhatIf` sur toute écriture |
 | Exécution planifiée | impossible (invites interactives) | certificat / identité managée |
+
+### La réserve, en toutes lettres
+
+Ce tableau oppose SPMigrator à ce que fait un script de migration ordinaire. Une ligne mérite
+d'être lue deux fois : **l'historique des versions n'a pas encore été mesuré contre un tenant.**
+
+Les travaux de copie serveur-à-serveur sont conçus pour le conserver — c'est le sens du
+commutateur `-IgnoreVersionHistory`, qui n'aurait aucun objet si l'historique n'était pas
+préservé par défaut. C'est un raisonnement solide, pas une preuve. La seule migration réelle
+menée avec cet outil portait sur des fichiers à **une seule** version : « Versions OK (1) » ne
+prouve rien, un fichier sans historique ne peut pas en perdre.
+
+Ce que cet outil mesure vraiment, il le mesure par relecture après écriture : dates, auteurs,
+types de contenu et colonnes, sur 63 éléments migrés et vérifiés un à un.
+
+Pour trancher la question des versions sur **votre** tenant, avant de vous engager :
+
+```powershell
+$env:SPM_TEST_SITE = 'https://<tenant>.sharepoint.com/sites/<bac-a-sable>'
+$env:SPM_CLIENT_ID = '<client-id>'
+
+./Tests/Integration/Initialize-TestFixture.ps1 -SiteUrl $env:SPM_TEST_SITE -IncludeEdgeCases
+Invoke-Pester ./Tests/Integration -Tag Integration
+```
+
+Le jeu de test crée cinq fichiers à trois versions. Si la suite passe, la préservation est
+établie chez vous — mesurée, pas supposée.
 
 ---
 

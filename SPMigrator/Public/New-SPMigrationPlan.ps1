@@ -188,7 +188,22 @@
         # déclarés enregistrements, jusqu'à ce que la perte possible soit
         # explicitement acceptée. Le défaut protège ; l'exception se déclare.
         acceptLabelLoss = $false
+
+        # Que faire d'un élément que le pré-vol refuse.
+        #   'stop'    : la migration n'a pas lieu. Défaut.
+        #   'exclude' : l'élément est mis en QUARANTAINE — écarté, listé dans un
+        #               fichier dédié, compté dans le bilan — et le reste part.
+        # Sur des dizaines de milliers de fichiers il y aura toujours un
+        # « ~$brouillon.docx » ou un fichier vide. La seule échappatoire était
+        # -SkipPreflight, qui désactive TOUS les contrôles, y compris la
+        # longueur d'URL : une porte de sortie qui coûte plus cher que le
+        # problème qu'elle contourne.
+        onError = 'stop'
     } -Provided (Get-SPMPlanValue $parsed 'validation')
+
+    if ("$($validation.onError)" -notin 'stop', 'exclude') {
+        throw "validation.onError doit valoir 'stop' ou 'exclude', pas '$($validation.onError)'."
+    }
 
     $planName = Get-SPMPlanValue $parsed 'name'
     if (-not $planName) {

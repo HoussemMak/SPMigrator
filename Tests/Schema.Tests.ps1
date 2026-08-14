@@ -68,6 +68,95 @@ Describe 'Get-SPMListSetting — lire sans supposer' {
     }
 }
 
+Describe 'Copy-SPMLibraryView — une bibliothèque doit rester reconnaissable' {
+
+    BeforeEach {
+        Mock -ModuleName SPMigrator Add-PnPView { } -RemoveParameterType 'Connection'
+        Mock -ModuleName SPMigrator Invoke-SPMWithRetry {
+            @(
+                [pscustomobject]@{ Title = 'Par équipe'; Hidden = $false; DefaultView = $false
+                    ViewFields = @('FileLeafRef', 'Equipe'); ViewQuery = '<OrderBy/>'; RowLimit = 100
+                }
+                [pscustomobject]@{ Title = 'Interne'; Hidden = $true; DefaultView = $false
+                    ViewFields = @('FileLeafRef'); ViewQuery = ''; RowLimit = 30
+                }
+            )
+        } -ParameterFilter { $Operation -like 'views/src/*' }
+        Mock -ModuleName SPMigrator Invoke-SPMWithRetry {
+            @([pscustomobject]@{ Title = 'Tous les documents'; Hidden = $false; DefaultView = $true })
+        } -ParameterFilter { $Operation -like 'views/dst/*' }
+        Mock -ModuleName SPMigrator Invoke-SPMWithRetry { } -ParameterFilter { $Operation -like 'Add-PnPView/*' }
+    }
+
+    It 'recrée les affichages absents à destination' {
+        # New-PnPList ne crée que l'affichage par défaut : une migration fidèle
+        # au fichier près peut rendre une bibliothèque méconnaissable à l'écran.
+        $r = & $script:Module {
+            Copy-SPMLibraryView -LibraryTitle 'Documents' -SourceConnection 'SRC' `
+                -DestinationConnection 'DST' -Confirm:$false
+        }
+
+        $r.Added | Should -Be 1
+        Should -Invoke Invoke-SPMWithRetry -ModuleName SPMigrator -Times 1 -Exactly `
+            -ParameterFilter { $Operation -eq 'Add-PnPView/Documents/Par équipe' }
+    }
+
+    It 'ne recrée ni les affichages masqués ni ceux déjà présents' {
+        Mock -ModuleName SPMigrator Invoke-SPMWithRetry {
+            @([pscustomobject]@{ Title = 'Tous les documents'; Hidden = $false; DefaultView = $true
+                    ViewFields = @('FileLeafRef'); ViewQuery = ''; RowLimit = 30
+                })
+        } -ParameterFilter { $Operation -like 'views/src/*' }
+
+        $r = & $script:Module {
+            Copy-SPMLibraryView -LibraryTitle 'Documents' -SourceConnection 'SRC' `
+                -DestinationConnection 'DST' -Confirm:$false
+        }
+
+        $r.Added | Should -Be 0
+        Should -Invoke Invoke-SPMWithRetry -ModuleName SPMigrator -Times 0 -Exactly `
+            -ParameterFilter { $Operation -like 'Add-PnPView/*' }
+    }
+
+    It 'un affichage refusé n''emporte pas les suivants' {
+        Mock -ModuleName SPMigrator Invoke-SPMWithRetry { throw 'View already exists.' } `
+            -ParameterFilter { $Operation -like 'Add-PnPView/*' }
+
+        $r = & $script:Module {
+            Copy-SPMLibraryView -LibraryTitle 'Documents' -SourceConnection 'SRC' `
+                -DestinationConnection 'DST' -Confirm:$false
+        }
+
+        $r.Added | Should -Be 0
+        $r.Problems.Count | Should -Be 1
+        ($r.Problems -join ' ') | Should -BeLike '*Par équipe*'
+    }
+}
+
+Describe 'Get-SPMOutOfScopeList — nommer ce qui reste derrière' {
+
+    It 'liste les listes non migrées, sans les bibliothèques système' {
+        # Quatre étages du code filtrent BaseTemplate 101. Le silence est le
+        # vrai défaut : « migration terminée » ne laisse pas soupçonner qu'un
+        # calendrier d'équipe est resté en arrière.
+        Mock -ModuleName SPMigrator Invoke-SPMWithRetry {
+            @(
+                [pscustomobject]@{ Title = 'Documents'; BaseTemplate = 101; Hidden = $false; ItemCount = 12 }
+                [pscustomobject]@{ Title = 'Calendrier equipe'; BaseTemplate = 106; Hidden = $false; ItemCount = 40 }
+                [pscustomobject]@{ Title = 'Taches'; BaseTemplate = 107; Hidden = $false; ItemCount = 7 }
+                [pscustomobject]@{ Title = 'Style Library'; BaseTemplate = 121; Hidden = $false; ItemCount = 3 }
+                [pscustomobject]@{ Title = 'Cachee'; BaseTemplate = 100; Hidden = $true; ItemCount = 1 }
+            )
+        } -ParameterFilter { $Operation -eq 'lists/scope' }
+
+        $r = @(& $script:Module { Get-SPMOutOfScopeList -Connection 'SRC' })
+
+        $r.Count | Should -Be 2
+        @($r.Title) | Should -Contain 'Calendrier equipe'
+        @($r.Title) | Should -Contain 'Taches'
+    }
+}
+
 Describe 'Copy-SPMLibrarySetting — poser, même à faux, puis relire' {
 
     BeforeEach {
