@@ -49,6 +49,58 @@ $script:SPMConfig = @{
 
 $script:SPMLevels = @{ DEBUG = 0; INFO = 1; SUCCESS = 1; WARNING = 2; ERROR = 3 }
 
+# Identifiant d'exécution, inscrit dans chaque ligne de journal et d'état. Sans
+# lui, un fichier qui porte trois migrations d'une même session ne se relit pas :
+# le rapport additionnait le throttling de toutes.
+$script:SPMRunId = [guid]::NewGuid().ToString('N').Substring(0, 12)
+
+function New-SPMRunId {
+    <#
+    .SYNOPSIS
+        Ouvre une nouvelle exécution : identifiant neuf, compteurs remis à zéro.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    $script:SPMRunId = [guid]::NewGuid().ToString('N').Substring(0, 12)
+    Get-SPMStatistics -Reset | Out-Null
+    return $script:SPMRunId
+}
+
+function Add-SPMFileLine {
+    <#
+    .SYNOPSIS
+        Ajoute une ligne à un fichier, y compris sous -WhatIf.
+
+    .DESCRIPTION
+        `Add-Content` est une cmdlet : elle est elle-même soumise à
+        `ShouldProcess`. Sous simulation, elle n'écrivait donc NI journal NI
+        état, et annonçait « What if: Performing the operation "Add Content" »
+        à chaque ligne. Le mode conçu pour éprouver sans risque était le seul à
+        ne laisser aucune trace exploitable — et `Get-SPMigrationReport`
+        échouait ensuite sur « Fichier d'état introuvable ».
+
+        L'API .NET n'a pas cette notion. Journaliser n'est pas une écriture
+        métier : c'est la trace de ce qu'on aurait fait, et elle doit survivre
+        précisément quand on ne fait rien.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Line
+    )
+
+    try {
+        [System.IO.File]::AppendAllText($Path, $Line + [Environment]::NewLine,
+            [System.Text.UTF8Encoding]::new($false))
+    }
+    catch {
+        # Un journal illisible ne doit jamais emporter la migration : on le
+        # signale sur la console, seul canal encore disponible.
+        Write-Warning "Journal non écrit ($Path) : $(($_.Exception.Message -split [char]10)[0])"
+    }
+}
+
 # Pool de connexions : clé = URL normalisée, valeur = objet PnPConnection
 $script:SPMConnections = [System.Collections.Generic.Dictionary[string, object]]::new()
 
@@ -160,19 +212,22 @@ function Write-SPMLog {
     }
 
     if ($script:SPMConfig.LogPath) {
-        Add-Content -LiteralPath $script:SPMConfig.LogPath -Value $line -Encoding utf8
+        Add-SPMFileLine -Path $script:SPMConfig.LogPath -Line $line
     }
 
     if ($script:SPMConfig.JsonLogPath) {
         $record = [ordered]@{
             ts = $now.ToString('o')
+            # Le rapport agrégeait le throttling de TOUT le fichier, donc de
+            # plusieurs exécutions : trois migrations dans la même session
+            # rendaient les compteurs de la première illisibles.
+            runId = $script:SPMRunId
             level = $Level
             operation = $Operation
             message = $Message
         }
         if ($Data) { foreach ($k in $Data.Keys) { $record[$k] = $Data[$k] } }
-        Add-Content -LiteralPath $script:SPMConfig.JsonLogPath `
-            -Value ($record | ConvertTo-Json -Compress -Depth 6) -Encoding utf8
+        Add-SPMFileLine -Path $script:SPMConfig.JsonLogPath -Line ($record | ConvertTo-Json -Compress -Depth 6)
     }
 }
 

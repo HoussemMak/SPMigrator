@@ -529,20 +529,42 @@ function Invoke-ValidatePlan {
 
 function Invoke-Inventory {
     Write-Title 'Inventaire d un site'
-    $url = Read-Text -Prompt 'URL du site'
+    $url = Read-SiteUrl 'URL du site'
     if (-not $url) { return }
 
     $lib = Read-Text -Prompt 'Bibliotheque (vide = toutes)'
     $sortie = Read-Text -Prompt 'Fichier de sortie (vide = affichage seul)'
 
+    # Un appel par element : on le propose, on ne l impose pas.
+    $partages = Read-Flag 'Recenser les liens de partage (lent : un appel par element)' $false
+
     $splat = @{ SiteUrl = $url }
     if ($lib) { $splat.LibraryName = $lib }
     if ($sortie) { $splat.OutputPath = $sortie }
     if ($ClientId) { $splat.ClientId = $ClientId }
+    if ($partages) { $splat.IncludeSharingLinks = $true }
 
     $r = New-SPSiteInventory @splat
     Write-Host ''
-    $r | Format-List | Out-String -Width 110 | Write-Host
+    $r | Select-Object * -ExcludeProperty Detail, Sharing | Format-List | Out-String -Width 110 | Write-Host
+
+    if ($r.Detail) {
+        $r.Detail | Format-Table Library, Files, Folders, SizeGB, CheckedOut, MaxDepth -AutoSize |
+            Out-String -Width 160 | Write-Host
+    }
+
+    # Les liens de partage sont ce qu on fait signer AVANT la bascule : ils
+    # meritent mieux qu une propriete noyee dans un Format-List.
+    if ($r.Sharing) {
+        Write-Host '  Liens de partage — NON migres, ils cesseront de fonctionner :' -ForegroundColor $script:Palette.Attention
+        Write-Field 'Elements partages' "$($r.Sharing.Shared) sur $($r.Sharing.Inspected)"
+        Write-Field 'Liens' "$($r.Sharing.Links)"
+        Write-Field 'dont anonymes' "$($r.Sharing.AnonymousLinks)" $(if ($r.Sharing.AnonymousLinks) { $script:Palette.Erreur } else { $script:Palette.Discret })
+        Write-Field 'Destinataires distincts' "$(@($r.Sharing.ExternalGuests).Count)"
+        if ($r.Sharing.Unreadable) {
+            Write-Field 'Non lisibles' "$($r.Sharing.Unreadable)" $script:Palette.Attention
+        }
+    }
 }
 
 function Invoke-CopyStructure {
@@ -608,7 +630,12 @@ function Invoke-Migrate {
     # chemin invalide, découvert au moment de la première écriture.
     $defautEtat = $script:StatePath ?? (Join-Path $script:LogDir (
             "$($script:Plan.Name -replace '[^\w\-]', '_').state.ndjson"))
-    $etat = Read-Text -Prompt 'Fichier d etat' -Default $defautEtat
+
+    # Sur une reprise, le fichier d etat EST le sujet : on le choisit dans la
+    # liste de ceux qui existent, avec ce qu ils contiennent, plutot que de le
+    # retaper de memoire apres trois heures de transfert perdues.
+    $etat = if ($Resume) { Select-StateFile -Default $defautEtat }
+    else { Read-Text -Prompt 'Fichier d etat' -Default $defautEtat }
     $script:StatePath = $etat
 
     $splat = @{ Plan = $script:Plan; StatePath = $etat }
@@ -963,6 +990,88 @@ function Read-SiteUrl {
     return Read-Text $Prompt $racine
 }
 
+function Select-StateFile {
+    <#
+        Les fichiers d etat trouves, avec leur date et ce qu ils contiennent,
+        choisis par numero. Taper un chemin de memoire pour reprendre une
+        migration interrompue est exactement ce qu on fait mal quand on vient
+        de perdre trois heures de transfert.
+    #>
+    param([string]$Default)
+
+    $fichiers = @(Get-ChildItem -Path $script:LogDir -Filter '*.state.ndjson' -File -EA SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 10)
+
+    if (-not $fichiers.Count) { return Read-Text 'Fichier d etat' $Default }
+
+    $resumes = foreach ($f in $fichiers) {
+        # Le dernier statut de chaque cle : c est ce que le moteur relira.
+        $cles = @{}
+        foreach ($ligne in [System.IO.File]::ReadLines($f.FullName)) {
+            if ([string]::IsNullOrWhiteSpace($ligne)) { continue }
+            try { $r = $ligne | ConvertFrom-Json; $cles[$r.key] = "$($r.status)" } catch { continue }
+        }
+        $termine = @($cles.Values | Where-Object { $_ -eq 'Completed' }).Count
+        $echoue = @($cles.Values | Where-Object { $_ -eq 'Failed' }).Count
+
+        [pscustomobject]@{
+            Fichier = $f
+            Resume = "{0,-34} {1}  {2,4} unite(s), {3} terminee(s), {4} en echec" -f `
+                $f.Name, $f.LastWriteTime.ToString('yyyy-MM-dd HH:mm'), $cles.Count, $termine, $echoue
+        }
+    }
+
+    $choisi = Select-FromList -Items @($resumes) -Label 'Fichier d etat' `
+        -Display { param($r) $r.Resume } -Value { param($r) $r.Fichier.FullName }
+
+    if ($choisi) { return $choisi }
+    return Read-Text 'Fichier d etat' $Default
+}
+
+function Invoke-Help {
+    <#
+        L ordre complet d une migration vit dans le README. Un operateur devant
+        le menu ne l a pas sous les yeux, et un « Choix inconnu » nu ne lui
+        apprend rien.
+    #>
+    $t = $script:Teinte
+    $f = $script:Fin
+
+    Write-Title 'Aide'
+
+    Write-Host ''
+    Write-Host "  $($t.Vif)L ordre qui marche$f"
+    Write-Host '    1. Prerequis (1) — PowerShell, PnP, module, ClientId'
+    Write-Host '    2. Un plan : creez-le (2) ou chargez-en un (3)'
+    Write-Host '    3. Pre-vol (5) — ce qui ferait echouer la migration, avant de la lancer'
+    Write-Host '    4. Capacite du tenant (6) — la copie serveur est-elle autorisee ICI'
+    Write-Host '    5. Schema (9) — les bibliotheques et leurs reglages AVANT le contenu'
+    Write-Host '    6. Simulation (8), puis migration reelle (10)'
+    Write-Host '    7. Fidelite (17) — ce qui se trouve reellement a destination'
+    Write-Host ''
+
+    Write-Host "  $($t.Vif)Enregistrer l application Entra ID (une fois par tenant)$f"
+    Write-Host '    Register-PnPEntraIDAppForInteractiveLogin `' -ForegroundColor $script:Palette.Discret
+    Write-Host '        -ApplicationName "SPMigrator" -Tenant <votre>.onmicrosoft.com `' -ForegroundColor $script:Palette.Discret
+    Write-Host '        -SharePointDelegatePermissions AllSites.FullControl' -ForegroundColor $script:Palette.Discret
+    Write-Host ''
+    Write-Host '    Puis : $env:SPM_CLIENT_ID = ''<client-id>''' -ForegroundColor $script:Palette.Discret
+    Write-Host ''
+
+    Write-Host "  $($t.Vif)Ce qui n est jamais migre$f"
+    foreach ($l in @(
+            'Permissions uniques — sauf si options.preservePermissions est vrai'
+            'Statut d enregistrement — se redeclare, ne s ecrit pas'
+            'Liens de partage — recenses par l inventaire, jamais rejoues'
+            'Pages, alertes, corbeille, listes hors bibliotheques'
+        )) { Write-Host "    · $l" -ForegroundColor $script:Palette.Discret }
+    Write-Host ''
+
+    Write-Host "  $($t.Vif)En cas de doute$f"
+    Write-Host "    Le journal de session : $script:SessionLog" -ForegroundColor $script:Palette.Discret
+    Write-Host '    Le README du depot, section « Ordre des operations »' -ForegroundColor $script:Palette.Discret
+}
+
 function Invoke-CreatePlan {
     <#
         Le menu ne savait que CHARGER un plan, alors qu il construisait deja des
@@ -1142,6 +1251,7 @@ function Show-Menu {
     Write-Entry '17' 'Verifier la fidelite a destination' $manque -Kind (& $genre $sansPlan 'normal')
 
     Write-Host ''
+    Write-Entry 'a' 'Aide — l ordre des operations, et ce qui n est jamais migre'
     Write-Entry '0' 'Quitter' -Kind 'bloque'
     Write-Host ''
 }
@@ -1183,10 +1293,14 @@ while ($continuer) {
         '15' { Invoke-Safely 'Migration de site' { Invoke-MigrateSite } }
         '16' { Invoke-Safely 'Rapport' { Invoke-Report } }
         '17' { Invoke-Safely 'Fidelite' { Invoke-Fidelity } }
+        { $_ -in 'a', 'A', '?', 'h' } { Invoke-Safely 'Aide' { Invoke-Help } }
         '0' { $continuer = $false }
         default {
+            # Un « Choix inconnu » nu n apprend rien. Le menu sait ce qu il
+            # accepte : autant le dire, et proposer l aide.
             Write-Host ''
             Write-Host "  Choix inconnu : « $choix »" -ForegroundColor $script:Palette.Attention
+            Write-Host '  Entrees valides : 1 a 17, « a » pour l aide, « 0 » pour quitter.' -ForegroundColor $script:Palette.Discret
         }
     }
 

@@ -13,7 +13,9 @@
 
 $script:SPMStateFile = $null
 $script:SPMStateIndex = $null
-$script:SPMStateWriter = $null
+# $script:SPMStateWriter a été RETIRÉ : déclaré pour tenir un handle unique, il
+# n'a jamais été ouvert ni utilisé. Une variable qui promet une optimisation
+# inexistante fait chercher un problème de performance là où il n'y en a pas.
 
 function Initialize-SPMState {
     <#
@@ -135,6 +137,7 @@ function Write-SPMStateRecord {
 
     $record = [ordered]@{
         ts = (Get-Date).ToString('o')
+        runId = $script:SPMRunId
         key = $Key
         status = $Status
     }
@@ -148,7 +151,9 @@ function Write-SPMStateRecord {
     $json = $record | ConvertTo-Json -Compress -Depth 6
 
     if ($script:SPMStateFile) {
-        Add-Content -LiteralPath $script:SPMStateFile -Value $json -Encoding utf8
+        # Voir Add-SPMFileLine : sous -WhatIf, Add-Content n'écrivait rien, et la
+        # simulation ne laissait donc aucun état à relire.
+        Add-SPMFileLine -Path $script:SPMStateFile -Line $json
     }
     if ($script:SPMStateIndex) {
         $script:SPMStateIndex[$Key] = ($json | ConvertFrom-Json)

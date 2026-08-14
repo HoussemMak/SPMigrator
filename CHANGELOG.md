@@ -3,6 +3,49 @@
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/).
 Versionnement sémantique.
 
+## [0.3.1]
+
+### La vague 3 est close
+
+**Le mode conçu pour éprouver sans risque ne laissait aucune trace.** `Add-Content` est une
+cmdlet : elle est elle-même soumise à `ShouldProcess`. Sous `-WhatIf`, elle n'écrivait donc **ni
+journal ni état**, annonçait « What if: Performing the operation "Add Content" » à chaque ligne, et
+`Get-SPMigrationReport` échouait ensuite sur « Fichier d'état introuvable ». Reproduit, puis
+corrigé : l'écriture passe par l'API .NET, qui n'a pas cette notion. Journaliser n'est pas une
+écriture métier — c'est la trace de ce qu'on *aurait* fait, et elle doit survivre précisément quand
+on ne fait rien.
+
+**Un journal porte plusieurs exécutions ; un fichier d'état en décrit une.** Le rapport additionnait
+le throttling de tout le fichier : trois migrations dans une session rendaient les compteurs de la
+première illisibles. Chaque enregistrement porte désormais un `runId`, le rapport ne retient que
+celui de l'exécution décrite, et **compte à part** ce qu'il a écarté — un journal partagé est la
+norme, pas l'exception. Les compteurs sont remis à zéro au début de chaque migration : la seconde
+héritait des reprises de la première.
+
+`$script:SPMStateWriter` a été **retiré** : déclaré pour tenir un handle unique, jamais ouvert ni
+utilisé. Une variable qui promet une optimisation inexistante fait chercher un problème de
+performance là où il n'y en a pas.
+
+**Les liens de partage, recensés avant d'être rompus.** Ils ne se migrent pas — les travaux de copie
+ne les transportent pas et rien dans PnP ne les rejoue. Aucune trace n'en existait dans le dépôt.
+`New-SPSiteInventory -IncludeSharingLinks` compte les liens, isole les **anonymes** — ceux dont la
+rupture surprend le plus, parce que personne ne sait qui s'en sert — et nomme les destinataires
+distincts. « Voici les N liens et les M destinataires qui cesseront de fonctionner » est une phrase
+qu'un client contresigne avant ; la même, découverte après, ressemble à une panne. Un appel par
+élément : l'option est explicite, jamais d'office.
+
+Un défaut trouvé en écrivant les tests : « aucun lien » et « on n'a pas pu regarder » revenaient
+tous deux à `$null` — une fonction qui rend une collection vide rend `$null`. La distinction que le
+code prétendait faire n'existait pas. Seule l'exception les sépare.
+
+**Aide sur place.** Entrée « a » : l'ordre qui marche, la commande d'enregistrement Entra ID, et ce
+qui n'est jamais migré. Un « Choix inconnu » nu n'apprenait rien ; il dit maintenant ce que le menu
+accepte. Sur une reprise, les fichiers d'état sont **listés avec leur date et leur contenu** —
+tant d'unités, tant de terminées, tant en échec — et choisis par numéro : retaper un chemin de
+mémoire est exactement ce qu'on fait mal après avoir perdu trois heures de transfert.
+
+300 tests (11 neufs), 0 échec, couverture 67,8 %.
+
 ## [0.3.0]
 
 ### Choisir plutôt que saisir

@@ -45,7 +45,14 @@
         [string]$Tenant = $env:SPM_TENANT,
         [string]$Thumbprint = $env:SPM_CERT_THUMBPRINT,
         [string]$OutputPath,
-        [int]$MaxDepth = 0
+        [int]$MaxDepth = 0,
+
+        # Recense les liens de partage. Un appel par élément : explicite, jamais
+        # d'office. Ces liens ne se migrent pas — les compter AVANT est la seule
+        # façon de faire signer « voici ce qui cessera de fonctionner ».
+        [switch]$IncludeSharingLinks,
+
+        [int]$MaxSharingItems = 0
     )
 
     $started = Get-Date
@@ -77,6 +84,7 @@
 
     $details = [System.Collections.Generic.List[object]]::new()
     $ignorees = [System.Collections.Generic.List[string]]::new()
+    $pourPartage = [System.Collections.Generic.List[object]]::new()
     $totalFiles = 0
     $totalFolders = 0
     $totalBytes = 0L
@@ -132,6 +140,9 @@
         # archivée — le travail en cours restant chez celui qui l'a extrait.
         $extraits = @($files | Where-Object { $_.PSObject.Properties['IsCheckedOut'] -and $_.IsCheckedOut })
 
+        # Les éléments sont retenus ici, ou perdus : la boucle ne les garde pas.
+        if ($IncludeSharingLinks) { foreach ($i in $items) { $pourPartage.Add($i) } }
+
         $totalFiles += $files.Count
         $totalFolders += $folders.Count
         $totalBytes += [long]$bytes
@@ -155,6 +166,17 @@
             })
     }
 
+    # Après l'énumération : les liens de partage ne se lisent qu'élément par
+    # élément, et il faut donc les avoir tous avant de commencer.
+    $partages = $null
+    if ($IncludeSharingLinks) {
+        Write-SPMLog -Level INFO -Operation 'Sharing' -Message (
+            "Recensement des liens de partage sur $($pourPartage.Count) élément(s) — un appel par élément."
+        )
+        $partages = Get-SPMSharingInventory -Items $pourPartage.ToArray() `
+            -Connection $connection -MaxItems $MaxSharingItems
+    }
+
     $duration = (Get-Date) - $started
 
     $inventory = [pscustomobject]@{
@@ -175,6 +197,9 @@
         LargestFile = $largestFile
         LargestFileGB = [math]::Round($largestBytes / 1GB, 3)
         UrlRisk = ($maxUrlLength -gt 360)
+        # $null tant que -IncludeSharingLinks n'est pas demandé : « non
+        # recensé » ne se confond pas avec « aucun partage ».
+        Sharing = $partages
         Detail = $details.ToArray()
     }
 

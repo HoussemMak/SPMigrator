@@ -1,6 +1,6 @@
 ﻿@{
     RootModule = 'SPMigrator.psm1'
-    ModuleVersion = '0.3.0'
+    ModuleVersion = '0.3.1'
     GUID = 'f2b6a4d1-9c3e-4a7b-8d52-1e0c7a9b4f36'
     Author = 'SPMigrator contributors'
     CompanyName = 'Community'
@@ -68,6 +68,21 @@ rapports qui bornent explicitement ce qu'ils n'ont pas mesure.
             LicenseUri = 'https://github.com/HoussemMak/SPMigrator/blob/main/LICENSE'
             ProjectUri = 'https://github.com/HoussemMak/SPMigrator'
             ReleaseNotes = @'
+0.3.1 — la simulation laisse enfin une trace
+
+- CORRECTIF : sous -WhatIf, Add-Content etant soumis a ShouldProcess, la
+  simulation n'ecrivait NI journal NI etat, polluait la console d'un
+  « What if: Add Content » par ligne, et le rapport echouait ensuite sur
+  « Fichier d'etat introuvable ». L'ecriture passe par l'API .NET.
+- runId dans chaque enregistrement : le rapport n'attribue plus a une
+  execution le throttling des precedentes, et compte a part ce qu'il ecarte.
+  Compteurs remis a zero au debut de chaque migration.
+- New-SPSiteInventory -IncludeSharingLinks : recense les liens de partage,
+  isole les anonymes, nomme les destinataires. Ces liens ne se migrent pas ;
+  les compter AVANT permet de faire signer ce qui cessera de fonctionner.
+- Menu : entree d'aide, et choix du fichier d'etat dans une liste datee et
+  resumee au lieu d'un chemin a retaper.
+
 0.3.0 — choisir plutot que saisir
 
 - Get-SPMSite : enumere les sites visibles par le compte, avec de simples

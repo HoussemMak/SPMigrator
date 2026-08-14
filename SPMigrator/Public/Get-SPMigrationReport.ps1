@@ -63,24 +63,42 @@
             $_.status -eq 'Completed' -and $_.PSObject.Properties['durationMs']
         } | ForEach-Object { [double]$_.durationMs })
 
+    # L'exécution que ce rapport décrit : celle des unités du fichier d'état.
+    # Le journal, lui, peut en porter plusieurs.
+    $runIds = @($units | Where-Object { $_.PSObject.Properties['runId'] -and $_.runId } |
+            ForEach-Object { "$($_.runId)" } | Sort-Object -Unique)
+
     $throttle = $null
     if ($LogPath -and (Test-Path -LiteralPath $LogPath)) {
         $throttleEvents = 0
         $throttleWaitMs = 0
+        $horsExecution = 0
+
         foreach ($line in [System.IO.File]::ReadLines($LogPath)) {
             if ([string]::IsNullOrWhiteSpace($line)) { continue }
             try {
                 $e = $line | ConvertFrom-Json
-                if ($e.PSObject.Properties['throttled'] -and $e.throttled) {
-                    $throttleEvents++
-                    if ($e.PSObject.Properties['delayMs']) { $throttleWaitMs += [int]$e.delayMs }
-                }
+                if (-not ($e.PSObject.Properties['throttled'] -and $e.throttled)) { continue }
+
+                # Un journal accumule les exécutions ; l'état décrit UNE
+                # migration. Additionner tout le fichier attribuait à celle-ci
+                # les reprises des précédentes — un throttling qu'elle n'avait
+                # pas subi.
+                $duRun = $e.PSObject.Properties['runId'] -and "$($e.runId)" -in $runIds
+                if ($runIds.Count -and -not $duRun) { $horsExecution++; continue }
+
+                $throttleEvents++
+                if ($e.PSObject.Properties['delayMs']) { $throttleWaitMs += [int]$e.delayMs }
             }
             catch { continue }
         }
+
         $throttle = [pscustomobject]@{
             Events = $throttleEvents
             WaitedSec = [math]::Round($throttleWaitMs / 1000, 1)
+            # Compté et dit, plutôt que silencieusement écarté : un journal
+            # partagé est la norme, pas l'exception.
+            OtherRunEvents = $horsExecution
         }
     }
 

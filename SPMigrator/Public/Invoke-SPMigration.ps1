@@ -69,6 +69,12 @@
     process {
         $started = Get-Date
 
+        # Identifiant neuf et compteurs remis à zéro. Sans cela, deux migrations
+        # dans la même session partageaient leurs statistiques de throttling :
+        # la seconde héritait des reprises de la première, et le rapport
+        # attribuait à l'une ce qui appartenait à l'autre.
+        New-SPMRunId | Out-Null
+
         # ------------------------------------------------------- configuration
         Set-SPMConfiguration `
             -MaxRetries $Plan.Throttle.maxRetries `
@@ -263,7 +269,11 @@
                 }
                 $ligne | ConvertTo-Json -Compress -Depth 4
             }
-            Set-Content -LiteralPath $fichierQuarantaine -Value $lignes -Encoding utf8
+            # Même raison qu'ailleurs : sous simulation, Set-Content n'écrirait
+            # pas, et la liste des éléments écartés est justement ce qu'on veut
+            # lire AVANT de migrer pour de bon.
+            [System.IO.File]::WriteAllLines($fichierQuarantaine, [string[]]@($lignes),
+                [System.Text.UTF8Encoding]::new($false))
 
             Write-SPMLog -Level WARNING -Operation 'Migration' -Message (
                 "$ecartes unité(s) écartée(s) et NON transférée(s) : $fichierQuarantaine"
