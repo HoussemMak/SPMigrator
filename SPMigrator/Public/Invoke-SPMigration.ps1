@@ -150,6 +150,9 @@
         $reconnects = 0
         $metadataApplied = 0
         $metadataFailed = 0
+        $labelsApplied = 0
+        $recordsLost = 0
+        $complianceProblems = 0
 
         # Deux connexions, deux rôles distincts :
         #   * la SOURCE soumet le travail de copie — CreateCopyJobs s'invoque sur
@@ -444,6 +447,20 @@
 
                         if ($meta.FailedFields.Count) { $metadataFailed++ } else { $metadataApplied++ }
 
+                        # ----------------------------- rétention et modération
+                        # Ces états ne voyagent pas avec le fichier : un document
+                        # sous étiquette « Conserver 7 ans » arrivait sans
+                        # étiquette, donc supprimable, et rien ne le disait.
+                        $conf = Set-SPMItemCompliance -SourceItem $srcItem -TargetItem $dstItem `
+                            -LibraryTitle $libraryTitle -Connection $destConnection
+
+                        if ($conf.Label -like 'réappliquée*') { $labelsApplied++ }
+                        if ($conf.Record -eq 'NON restauré') { $recordsLost++ }
+                        foreach ($p in $conf.Problems) {
+                            $complianceProblems++
+                            Write-SPMLog -Level WARNING -Operation 'Compliance' -Message "$($unit.Relative) — $p"
+                        }
+
                         Write-SPMLog -Level DEBUG -Operation 'Metadata' -Message (
                             "$($unit.Kind) $($unit.Relative) — colonnes $($meta.Fields), " +
                             "authorship $($meta.Authorship), type $($meta.ContentType)" +
@@ -470,11 +487,20 @@
         $nonMigre = [System.Collections.Generic.List[string]]::new()
         $nonMigre.Add('Dossiers système (Forms, _vti_history, _catalogs) — recréés avec la bibliothèque')
         $nonMigre.Add('Permissions uniques — étape distincte : Copy-SPMigrationPermission')
-        $nonMigre.Add('Liens de partage, étiquettes de rétention et de confidentialité')
+        $nonMigre.Add('Liens de partage et étiquettes de confidentialité')
         $nonMigre.Add('Pages, composants WebPart, affichages de liste personnalisés')
         $nonMigre.Add('Alertes, abonnements, corbeille')
         if ($metadataFailed) {
             $nonMigre.Add("Champs de métadonnée sur $metadataFailed élément(s) — voir le journal")
+        }
+        if ($recordsLost) {
+            # Un enregistrement se DÉCLARE, il ne s'écrit pas : le passer sous
+            # silence ferait croire à une copie conforme d'un document qui a
+            # perdu son statut — la perte qu'un audit révèle deux ans plus tard.
+            $nonMigre.Add("Statut d'enregistrement de $recordsLost élément(s) — À REDÉCLARER à destination")
+        }
+        if ($complianceProblems -and -not $recordsLost) {
+            $nonMigre.Add("Rétention ou modération sur $complianceProblems élément(s) — voir le journal")
         }
         if ($fallbackUsed) {
             $nonMigre.Add("Historique des versions de $fallbackUsed élément(s) passés par le repli local")
@@ -496,6 +522,16 @@
                 "$fallbackUsed élément(s) transféré(s) par repli local : leur HISTORIQUE DE VERSIONS " +
                 "est perdu. Seule la version courante est arrivée."
             )
+        }
+
+        if ($labelsApplied -or $recordsLost) {
+            $niveauConf = if ($recordsLost) { 'WARNING' } else { 'SUCCESS' }
+            Write-SPMLog -Level $niveauConf -Operation 'Compliance' -Message (
+                "Rétention : $labelsApplied étiquette(s) réappliquée(s)" +
+                $(if ($recordsLost) {
+                        ", $recordsLost enregistrement(s) NON restauré(s) — leur statut doit être redéclaré à destination"
+                    })
+            ) -Data @{ labels = $labelsApplied; records = $recordsLost; problems = $complianceProblems }
         }
 
         if ($reconnects) {
@@ -553,6 +589,8 @@
             Reconnects = $reconnects
             MetadataApplied = $metadataApplied
             MetadataFailed = $metadataFailed
+            LabelsReapplied = $labelsApplied
+            RecordsNotRestored = $recordsLost
             NotMigrated = $nonMigre.ToArray()
             Aborted = $false
             Reason = $null

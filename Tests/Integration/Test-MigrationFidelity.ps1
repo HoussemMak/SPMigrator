@@ -175,8 +175,39 @@ foreach ($src in $srcItems) {
             }
         }
 
-        # Colonnes personnalisées : tout ce qui n'est ni système ni chemin
-        $ignored = @('ID', 'GUID', 'UniqueId', 'FileRef', 'FileDirRef', 'FileLeafRef', 'FSObjType',
+        # ------------------------------------- rétention et enregistrements
+        # En colonne DÉDIÉE, pas noyés dans « Metadonnees » : une étiquette de
+        # rétention perdue rend un document supprimable, ce qui n'est pas de
+        # même nature qu'une colonne métier absente. Et un écart ici est une
+        # ERREUR, pas un avertissement.
+        $srcConf = & (Get-Module SPMigrator) { param($i) Get-SPMComplianceState -Item $i } $srcItem
+        $dstConf = & (Get-Module SPMigrator) { param($i) Get-SPMComplianceState -Item $i } $dstItem
+
+        $ecartsConf = [System.Collections.Generic.List[string]]::new()
+        if ("$($srcConf.Label)" -ne "$($dstConf.Label)") {
+            $ecartsConf.Add("etiquette '$($srcConf.Label)' -> '$($dstConf.Label)'")
+        }
+        if ($srcConf.IsRecord -and -not $dstConf.IsRecord) {
+            $ecartsConf.Add('enregistrement NON redeclare a destination')
+        }
+        if ("$($srcConf.ModerationStatus)" -ne "$($dstConf.ModerationStatus)") {
+            $ecartsConf.Add("moderation '$($srcConf.ModerationStatus)' -> '$($dstConf.ModerationStatus)'")
+        }
+
+        $row.Retention = if ($ecartsConf.Count -eq 0) { 'OK' } else { "$($ecartsConf.Count) DIFF" }
+        if ($ecartsConf.Count) {
+            $findings.Add([pscustomobject]@{
+                    Severity = 'Error'; Item = $relative; Aspect = 'Retention'
+                    Detail   = ($ecartsConf -join ' ; ')
+                })
+        }
+
+        # Colonnes personnalisées : tout ce qui n'est ni système ni chemin.
+        # Les champs de conformité en sortent : ils ont leur colonne, les
+        # compter deux fois ferait passer une perte pour deux.
+        $ignored = @('_ComplianceTag', '_ComplianceTagWrittenTime', '_ComplianceTagUserId',
+            '_ComplianceFlags', '_IsRecord', '_ModerationStatus', '_ModerationComments',
+            'ID', 'GUID', 'UniqueId', 'FileRef', 'FileDirRef', 'FileLeafRef', 'FSObjType',
             'ServerUrl', 'EncodedAbsUrl', 'BaseName', 'ContentTypeId', 'ContentType',
             'owshiddenversion', '_UIVersion', '_UIVersionString', '_Level', 'MetaInfo',
             'Created', 'Modified', 'Author', 'Editor', 'Created_x0020_Date', 'Last_x0020_Modified',

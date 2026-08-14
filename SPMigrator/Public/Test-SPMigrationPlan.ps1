@@ -65,6 +65,8 @@
             LargestFile = ''
             LargestBytes = 0
             EnumerationFailures = 0
+            Labeled = 0
+            Records = 0
         }
         $truncated = $false
         $capacite = $null
@@ -233,6 +235,48 @@
                     $findings.Add((New-SPMValidationFinding -Severity Warning -Rule 'url.length' `
                                 -Message "URL de destination proche de la limite (marge : $($urlCheck.Margin) caractères)" `
                                 -Path $projected))
+                }
+            }
+
+            # --------------------------- rétention, enregistrements, modération
+            # Ces états ne se copient pas avec le fichier. Les compter ici est la
+            # seule occasion de décider en connaissance de cause : une fois la
+            # destination peuplée, une étiquette ne se rattrape pas à l'aveugle.
+            if ($Plan.Source.Type -eq 'sharepoint') {
+                try {
+                    $libSource = Get-SPMListTitleForPath -ServerRelativeUrl (Get-SPMServerRelativePath -Url $Plan.Source.Url) `
+                        -Connection $srcConnection
+
+                    if ($libSource) {
+                        $conformite = Get-SPMComplianceInventory -LibraryTitle $libSource -Connection $srcConnection
+                        $stats.Labeled = $conformite.Labeled
+                        $stats.Records = $conformite.Records
+
+                        if ($conformite.Labeled -or $conformite.Records) {
+                            $severite = if ($Plan.Validation.acceptLabelLoss) { 'Warning' } else { 'Error' }
+                            $exemples = @($conformite.Samples | ForEach-Object { $_.Path }) -join ', '
+
+                            $findings.Add((New-SPMValidationFinding -Severity $severite -Rule 'compliance.labels' `
+                                        -Message (
+                                        "$($conformite.Labeled) élément(s) sous étiquette de rétention et " +
+                                        "$($conformite.Records) enregistrement(s). L'étiquette est réappliquée après copie ; " +
+                                        "le statut d'enregistrement, lui, N'EST PAS restaurable et devra être redéclaré." +
+                                        $(if ($exemples) { " Exemples : $exemples" })
+                                    ) `
+                                        -Remediation 'Posez validation.acceptLabelLoss = true pour accepter ce risque en connaissance de cause, après avoir relevé les éléments concernés.'))
+                        }
+
+                        if ($conformite.Pending) {
+                            $findings.Add((New-SPMValidationFinding -Severity Warning -Rule 'compliance.moderation' `
+                                        -Message "$($conformite.Pending) élément(s) en attente d'approbation ou rejeté(s) : sans modération active à destination, ils y seraient visibles de tous." `
+                                        -Remediation 'Répliquez les réglages de bibliothèque (Copy-SPSiteSchema) avant de transférer.'))
+                        }
+                    }
+                }
+                catch {
+                    $findings.Add((New-SPMValidationFinding -Severity Warning -Rule 'compliance.scan' `
+                                -Message "Rétention et modération non inventoriées : $(($_.Exception.Message -split [char]10)[0])" `
+                                -Remediation 'Sans cet inventaire, une perte d''étiquette ne serait découverte qu''en audit.'))
                 }
             }
 

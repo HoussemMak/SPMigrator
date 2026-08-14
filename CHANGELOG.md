@@ -5,6 +5,34 @@ Versionnement sémantique.
 
 ## [Non publié]
 
+### Rétention, enregistrements, modération : bloquer ou reporter, jamais détruire en silence
+
+`_ComplianceTag`, `_IsRecord`, `_ModerationStatus` figuraient dans la liste des champs qu'on ne
+copie jamais **et** dans celle que le vérificateur ignore. La perte n'apparaissait donc dans aucun
+rapport : un document sous étiquette « Conserver 7 ans » arrivait à destination sans étiquette,
+donc supprimable ; un document « En attente d'approbation » arrivait dans une bibliothèque sans
+modération, visible de tous. Rien ne le disait — et c'est le genre de perte qu'un audit révèle deux
+ans plus tard.
+
+**Compté avant de partir.** Le pré-vol inventorie les éléments étiquetés, les enregistrements et
+les documents en modération, et **bloque** tant que la perte possible n'a pas été acceptée par
+`validation.acceptLabelLoss = true`. Une fois la destination peuplée, une étiquette ne se rattrape
+pas à l'aveugle : c'est la seule occasion de décider en connaissance de cause.
+
+**Réappliqué après copie.** L'étiquette de rétention est reposée par `Set-PnPListItem -Label`,
+l'état de modération réécrit par `SystemUpdate` — la réplique des réglages de bibliothèque, livrée
+plus tôt, est ce qui rend cette écriture possible.
+
+**Nommé quand c'est impossible.** Déclarer un enregistrement est une opération de gestion
+documentaire, pas une écriture de champ : aucune copie ne le restaure. Le statut apparaît donc dans
+« Non migré, par décision » avec le nombre d'éléments à redéclarer, plutôt que de disparaître.
+
+Le vérificateur de fidélité leur donne une colonne **dédiée**, et un écart y est une erreur, pas un
+avertissement : une étiquette perdue rend un document supprimable, ce qui n'est pas de même nature
+qu'une colonne métier absente.
+
+258 tests (12 neufs), 0 échec.
+
 ### Ce que le tenant autorise, mesuré avant de partir
 
 **Le pré-vol ne disait rien de la destination.** Il énumérait la source, vérifiait noms, tailles et

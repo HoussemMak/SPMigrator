@@ -177,6 +177,12 @@
         blockedExtensions = @()
         failOnCheckedOut = $true
         allowEmptyFiles = $false
+
+        # Une étiquette de rétention perdue ne se voit dans aucun rapport, et se
+        # découvre en audit. Le pré-vol BLOQUE donc sur des éléments étiquetés ou
+        # déclarés enregistrements, jusqu'à ce que la perte possible soit
+        # explicitement acceptée. Le défaut protège ; l'exception se déclare.
+        acceptLabelLoss = $false
     } -Provided (Get-SPMPlanValue $parsed 'validation')
 
     $planName = Get-SPMPlanValue $parsed 'name'
