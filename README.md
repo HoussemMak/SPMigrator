@@ -273,6 +273,7 @@ se traduire silencieusement par un historique perdu.
 | `Test-SPMigrationFidelity` | Compare la destination à la source après migration — dossiers compris |
 | `Invoke-SPMigration` | Exécute le plan (`-WhatIf`, `-Resume`, `-Incremental`) |
 | `New-SPSiteInventory` | Inventaire d'évaluation avant migration |
+| `Get-SPMSite` | Énumère les sites visibles — le menu propose au lieu de faire saisir |
 | `Copy-SPSiteStructure` | Colonnes, types de contenu, listes, vues, navigation (`-Method Auto`) |
 | `Copy-SPSiteSchema` | Bibliothèques, réglages et colonnes, créés un par un — voie de secours |
 | `Copy-SPMigrationPermission` | Permissions uniques + correspondance d'identités |

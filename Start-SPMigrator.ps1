@@ -84,6 +84,10 @@ Set-SPMConfiguration -LogPath $script:SessionLog `
 # ============================================================================
 # État de la session
 # ============================================================================
+# La version vient du manifeste, jamais d'une constante recopiee : deux
+# numeros qui divergent valent moins que pas de numero du tout.
+$script:Version = try { (Get-Module SPMigrator).Version.ToString() } catch { '?' }
+
 $script:Plan = $null
 $script:PlanOrigin = $null
 $script:PlanChecked = $false
@@ -93,6 +97,113 @@ $script:BatchOrigin = $null
 
 $script:Palette = @{
     Titre = 'Cyan'; Ok = 'Green'; Attention = 'Yellow'; Erreur = 'Red'; Discret = 'DarkGray'
+}
+
+# ----------------------------------------------------------------- couleurs
+# Les seize couleurs de Write-Host suffisent a distinguer, pas a composer. Les
+# sequences ANSI donnent la nuance ; elles ne sont posees que si l'hote les
+# rend, et jamais si NO_COLOR est defini — une convention que respectent les
+# terminaux comme les chaines d'integration, ou un echappement non interprete
+# transformerait le menu en soupe de caracteres.
+$script:Couleur = -not $env:NO_COLOR -and $Host.UI.SupportsVirtualTerminal
+
+function Get-Ansi {
+    param([int]$R, [int]$G, [int]$B, [switch]$Gras)
+    if (-not $script:Couleur) { return '' }
+    $e = [char]27
+    "$e[$(if ($Gras) { '1;' })38;2;$R;$G;$($B)m"
+}
+
+$script:Fin = if ($script:Couleur) { "$([char]27)[0m" } else { '' }
+$script:Teinte = @{
+    Vif = Get-Ansi 79 179 168 -Gras     # turquoise : l'identite de l'outil
+    Doux = Get-Ansi 47 116 110          # sa version sourde, pour les traits
+    Encre = Get-Ansi 228 233 232        # texte principal
+    Gris = Get-Ansi 130 145 145         # secondaire
+    Alerte = Get-Ansi 217 160 91        # ce qui ecrit
+    Danger = Get-Ansi 232 119 111       # ce qui manque
+    Bien = Get-Ansi 106 176 118         # ce qui est pret
+}
+
+function Write-Banner {
+    <#
+        L'en-tete d'un outil qui ecrit dans SharePoint doit se reconnaitre au
+        premier coup d'oeil : savoir CE QU'ON A LANCE avant de taper un chiffre
+        n'est pas une coquetterie quand une entree deplace des documents.
+
+        Le cadre est calcule, jamais aligne a la main : un numero de version
+        d'une longueur imprevue tordrait une bordure ecrite en dur.
+    #>
+    $t = $script:Teinte
+    $f = $script:Fin
+    $largeur = 32
+
+    # Le sigle et le cadre sont poses ligne a ligne : les demi-caracteres du
+    # bloc ASCII n'ont pas la meme largeur selon les polices, mais leur nombre,
+    # lui, est fixe.
+    $sigle = @(
+        '███████╗██████╗ ███╗   ███╗'
+        '██╔════╝██╔══██╗████╗ ████║'
+        '███████╗██████╔╝██╔████╔██║'
+        '╚════██║██╔═══╝ ██║╚██╔╝██║'
+        '███████║██║     ██║ ╚═╝ ██║'
+        '╚══════╝╚═╝     ╚═╝     ╚═╝'
+    )
+    $lignes = @(
+        @{ Texte = "SPMigrator v$script:Version"; Teinte = $t.Encre }
+        @{ Texte = 'Migration SharePoint Online'; Teinte = $t.Gris }
+        @{ Texte = 'copie serveur : versions et'; Teinte = $t.Gris }
+        @{ Texte = 'authorship preserves'; Teinte = $t.Gris }
+    )
+
+    Write-Host ''
+    for ($i = 0; $i -lt $sigle.Count; $i++) {
+        Write-Host "  $($t.Vif)$($sigle[$i])$f  " -NoNewline
+
+        if ($i -eq 0) { Write-Host "$($t.Doux)┌$('─' * $largeur)┐$f" }
+        elseif ($i -eq $sigle.Count - 1) { Write-Host "$($t.Doux)└$('─' * $largeur)┘$f" }
+        else {
+            $l = $lignes[$i - 1]
+            $texte = $l.Texte.PadRight($largeur - 2)
+            Write-Host "$($t.Doux)│$f  $($l.Teinte)$texte$f$($t.Doux)│$f"
+        }
+    }
+    Write-Host ''
+}
+
+function Write-Section {
+    param([Parameter(Mandatory)][string]$Text, [string]$Note)
+    $t = $script:Teinte
+    $f = $script:Fin
+    Write-Host ''
+    Write-Host "  $($t.Doux)──$f $($t.Vif)$Text$f " -NoNewline
+    if ($Note) { Write-Host "$($t.Gris)$Note$f" } else { Write-Host '' }
+}
+
+function Write-Entry {
+    <#
+        Une ligne de menu : numero, libelle, et le cas echeant ce qui manque
+        pour qu elle fonctionne. Dire « exige un plan » AVANT la touche vaut
+        mieux que de le dire apres.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Key,
+        [Parameter(Mandatory)][string]$Label,
+        [string]$Hint,
+        [ValidateSet('normal', 'ecrit', 'sur', 'bloque')][string]$Kind = 'normal'
+    )
+    $t = $script:Teinte
+    $f = $script:Fin
+
+    $couleurCle = switch ($Kind) {
+        'ecrit' { $t.Alerte } 'sur' { $t.Bien } 'bloque' { $t.Gris } default { $t.Vif }
+    }
+    $couleurTexte = if ($Kind -eq 'bloque') { $t.Gris } else { $t.Encre }
+
+    Write-Host "     $couleurCle$("{0,2}" -f $Key)$f  " -NoNewline
+    Write-Host "$couleurTexte$Label$f" -NoNewline
+
+    if ($Hint) { Write-Host "  $($t.Gris)$Hint$f" } else { Write-Host '' }
 }
 
 # ============================================================================
@@ -377,8 +488,35 @@ function Invoke-ValidatePlan {
         Test-SPMigrationPlan -Plan $script:Plan
     }
 
+    # Format-List sur un tableau de constats deroulait des blocs illisibles,
+    # sans tri ni remede. Ce qui compte tient en quatre colonnes, erreurs
+    # d abord : c est dans cet ordre qu on corrige.
     Write-Host ''
-    $r | Format-List | Out-String -Width 110 | Write-Host
+    Write-Field 'Elements inspectes' "$($r.Statistics.ItemsInspected)"
+    Write-Field 'Erreurs' "$($r.ErrorCount)" $(if ($r.ErrorCount) { $script:Palette.Erreur } else { $script:Palette.Ok })
+    Write-Field 'Avertissements' "$($r.WarnCount)" $script:Palette.Attention
+    if ($r.Statistics.PSObject.Properties['Labeled'] -and $r.Statistics.Labeled) {
+        Write-Field 'Sous etiquette' "$($r.Statistics.Labeled)" $script:Palette.Attention
+    }
+
+    $ordre = @{ 'Error' = 0; 'Warning' = 1; 'Info' = 2 }
+    $constats = @($r.Findings | Sort-Object @{ Expression = { $ordre["$($_.Severity)"] } }, Rule)
+
+    if ($constats.Count) {
+        $colonnes = @(
+            @{ L = 'Gravite'; E = 'Severity'; W = 8 }
+            @{ L = 'Regle'; E = 'Rule'; W = 24 }
+            @{ L = 'Chemin'; E = { if ($_.Path) { $_.Path } else { '—' } }; W = 44 }
+            @{ L = 'Remede'; E = { if ($_.Remediation) { $_.Remediation } else { $_.Message } } }
+        )
+        Write-Host ''
+        $constats | Select-Object -First 40 | Format-Table $colonnes |
+            Out-String -Width 190 | Write-Host
+
+        if ($constats.Count -gt 40) {
+            Write-Host "  ... $($constats.Count - 40) constat(s) de plus, voir le journal." -ForegroundColor $script:Palette.Discret
+        }
+    }
 
     $script:PlanChecked = [bool]($r.PSObject.Properties['Ok'] -and $r.Ok)
     if ($script:PlanChecked) {
@@ -476,6 +614,15 @@ function Invoke-Migrate {
     $splat = @{ Plan = $script:Plan; StatePath = $etat }
     if ($Resume) { $splat.Resume = $true }
     if ($script:Plan.Options.incremental) { $splat.Incremental = $true }
+
+    # Le pre-vol en ligne enumere toute la source. Le rejouer alors qu il vient
+    # de passer double l attente avant le premier octet transfere, pour un
+    # verdict qu on connait deja. On le saute — et on le DIT, sans quoi
+    # l operateur croirait qu il n a pas eu lieu.
+    if ($script:PlanChecked) {
+        $splat.SkipPreflight = $true
+        Write-Host '  Pre-vol deja passe sur ce plan : il n est pas rejoue.' -ForegroundColor $script:Palette.Discret
+    }
 
     Write-Host ''
     Write-Field 'Source' ($script:Plan.Source.Url ?? $script:Plan.Source.Path)
@@ -753,67 +900,249 @@ function Invoke-RunBatch {
 # ============================================================================
 # Menu
 # ============================================================================
-function Show-Menu {
-    Clear-Host
-    Write-Host ''
-    Write-Host '   SPMigrator — moteur de migration SharePoint Online' -ForegroundColor White
-    Write-Rule
+function Select-FromList {
+    <#
+        Choisir plutot que saisir. Une URL tapee au clavier ne se verifie
+        qu apres l authentification, et une faute de frappe se lit alors comme
+        « zero element » — c est-a-dire comme un dossier vide.
 
-    $planTxt = if ($script:Plan) {
-        "$($script:Plan.Name)  ($(if ($script:PlanChecked) { 'pre-vol OK' } else { 'pre-vol non passe' }))"
+        La saisie libre reste possible : la recherche peut etre indisponible sur
+        un locataire, et l outil ne doit pas devenir inutilisable pour autant.
+    #>
+    param(
+        [Parameter(Mandatory)][object[]]$Items,
+        [Parameter(Mandatory)][string]$Label,
+        [Parameter(Mandatory)][scriptblock]$Display,
+        [Parameter(Mandatory)][scriptblock]$Value
+    )
+    $t = $script:Teinte
+    $f = $script:Fin
+
+    if (-not $Items.Count) { return $null }
+
+    Write-Host ''
+    for ($i = 0; $i -lt $Items.Count; $i++) {
+        Write-Host "     $($t.Vif)$('{0,2}' -f ($i + 1))$f  " -NoNewline
+        Write-Host "$($t.Encre)$(& $Display $Items[$i])$f"
     }
-    else { 'aucun' }
-    $planCol = if (-not $script:Plan) { $script:Palette.Discret }
-    elseif ($script:PlanChecked) { $script:Palette.Ok }
-    else { $script:Palette.Attention }
+    Write-Host ''
 
-    $lotTxt = if ($script:Batch.Count) { "$($script:Batch.Count) ligne(s)" } else { 'aucun' }
-    $idTxt = if ($ClientId) { 'defini' } else { 'ABSENT — requis' }
-    $idCol = if ($ClientId) { $script:Palette.Ok } else { $script:Palette.Erreur }
+    $reponse = (Read-Host "  $Label (numero, ou Entree pour saisir a la main)").Trim()
+    if (-not $reponse) { return $null }
 
-    Write-Field 'Plan courant' $planTxt $planCol
-    Write-Field 'Lot CSV' $lotTxt
-    Write-Field 'ClientId' $idTxt $idCol
-    # Clear-Host efface tout à chaque tour : le chemin du journal est la seule
-    # chose qui survit à un incident, il reste donc affiché en permanence.
-    Write-Field 'Journal de session' $script:SessionLog
-    Write-Rule
+    $n = 0
+    if ([int]::TryParse($reponse, [ref]$n) -and $n -ge 1 -and $n -le $Items.Count) {
+        return (& $Value $Items[$n - 1])
+    }
+
+    Write-Host "  Numero hors liste : saisie a la main." -ForegroundColor $script:Palette.Attention
+    return $null
+}
+
+function Read-SiteUrl {
+    <#
+        Demande une URL de site, en proposant d abord celles que le compte voit.
+    #>
+    param([Parameter(Mandatory)][string]$Prompt, [string]$Default)
+
+    $racine = Read-Text 'Site de reference pour la recherche (Entree pour saisir directement)' $Default
+    if (-not $racine) { return Read-Text $Prompt $Default }
+
+    $sites = @()
+    try { $sites = @(Get-SPMSite -SiteUrl $racine) }
+    catch {
+        Write-Host "  Recherche indisponible : $(($_.Exception.Message -split [char]10)[0])" -ForegroundColor $script:Palette.Attention
+    }
+
+    if ($sites.Count) {
+        $choisi = Select-FromList -Items $sites -Label $Prompt `
+            -Display { param($s) "{0,-42} {1}" -f $s.Title, $s.Url } -Value { param($s) $s.Url }
+        if ($choisi) { return $choisi }
+    }
+
+    return Read-Text $Prompt $racine
+}
+
+function Invoke-CreatePlan {
+    <#
+        Le menu ne savait que CHARGER un plan, alors qu il construisait deja des
+        hashtables de plan pour le CSV. Cinq questions suffisent : sans cette
+        entree, un premier essai exigeait d ecrire un JSON a la main avant
+        d avoir rien vu fonctionner.
+    #>
+    Write-Title 'Creer un plan'
+
+    $source = Read-SiteUrl 'URL de la bibliotheque ou du dossier SOURCE'
+    if (-not $source) { Write-Host '  Annule.' -ForegroundColor $script:Palette.Discret; return }
+
+    $cible = Read-SiteUrl 'URL du dossier de DESTINATION'
+    if (-not $cible) { Write-Host '  Annule.' -ForegroundColor $script:Palette.Discret; return }
+
+    $nom = Read-Text 'Nom du plan' 'migration'
+    $versions = Read-Flag 'Preserver l historique des versions' $true
+    $permissions = Read-Flag 'Reporter les permissions uniques' $false
+
+    $hash = @{
+        name = $nom
+        source = @{ type = 'sharepoint'; url = $source }
+        destination = @{ url = $cible }
+        auth = @{ mode = 'interactive'; clientId = '${SPM_CLIENT_ID}' }
+        options = @{ preserveVersions = $versions; preservePermissions = $permissions }
+    }
+
+    # Valide par le meme chemin que n importe quel plan de fichier : un plan
+    # construit ici ne beneficie d aucune indulgence.
+    $script:Plan = New-SPMigrationPlan -InputObject $hash
+    $script:PlanOrigin = '(cree dans le menu)'
+    $script:PlanChecked = $false
 
     Write-Host ''
-    Write-Host '   ETAT' -ForegroundColor $script:Palette.Titre
-    Write-Host '     1  Verifier les prerequis'
-    Write-Host ''
-    # Les entrees qui exigent un plan sont marquees : c est la premiere cause
-    # d echec au demarrage, et le menu doit le dire avant qu on appuie.
-    $marque = if ($script:Plan) { '' } else { '   ← exige un plan' }
+    Write-Host "  Plan « $($script:Plan.Name) » cree et charge." -ForegroundColor $script:Palette.Ok
 
-    Write-Host '   PREPARATION' -ForegroundColor $script:Palette.Titre
-    Write-Host '     2  Charger un plan' -NoNewline
-    Write-Host $(if ($script:Plan) { '' } else { '   ← COMMENCEZ ICI' }) -ForegroundColor $script:Palette.Ok
-    Write-Host '     3  Charger un lot CSV'
-    Write-Host '     4  Pre-vol : valider le plan courant' -NoNewline
-    Write-Host $marque -ForegroundColor $script:Palette.Discret
-    Write-Host '     5  Inventaire d un site'
+    if (Read-Flag 'L enregistrer sur disque' $false) {
+        $chemin = Read-Text 'Chemin du fichier' (Join-Path $PSScriptRoot "$nom.json")
+        $hash | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $chemin -Encoding utf8
+        $script:PlanOrigin = $chemin
+        Write-Host "  Ecrit : $chemin" -ForegroundColor $script:Palette.Ok
+    }
+}
+
+function Invoke-ProbeCapability {
+    <#
+        Ce que le locataire AUTORISE, mesure avant de partir plutot que decouvert
+        sur la premiere unite.
+    #>
+    if (-not (Test-PlanLoaded)) { return }
+    Write-Title 'Capacite du tenant'
+
+    $sonde = Read-Flag 'Executer la sonde de copie (ecrit un dossier temporaire, puis le supprime)' $false
+
+    $capacite = Test-SPMTenantCapability -SourceUrl $script:Plan.Source.Url `
+        -TargetUrl $script:Plan.Destination.Url -ProbeCopy:$sonde -Confirm:$false
+
     Write-Host ''
-    Write-Host '   EXECUTION' -ForegroundColor $script:Palette.Titre
-    Write-Host '     6  Copier le schema (avant le contenu)'
-    Write-Host '     7  Migrer le contenu — SIMULATION' -ForegroundColor $script:Palette.Ok -NoNewline
-    Write-Host $marque -ForegroundColor $script:Palette.Discret
-    Write-Host '     8  Migrer le contenu — REEL' -ForegroundColor $script:Palette.Attention -NoNewline
-    Write-Host $marque -ForegroundColor $script:Palette.Discret
-    Write-Host '     9  Reprendre une migration interrompue' -NoNewline
-    Write-Host $marque -ForegroundColor $script:Palette.Discret
-    Write-Host '    10  Rejouer les permissions'
-    Write-Host '    11  Executer le lot CSV'
+    foreach ($c in $capacite.Checks) {
+        $couleur = switch ($c.State) {
+            'OK' { $script:Palette.Ok } 'ECHEC' { $script:Palette.Erreur }
+            'AVERTISSEMENT' { $script:Palette.Attention } default { $script:Palette.Discret }
+        }
+        Write-Host ("  {0,-32} " -f $c.Check) -NoNewline -ForegroundColor $script:Palette.Discret
+        Write-Host ("{0,-15}" -f $c.State) -NoNewline -ForegroundColor $couleur
+        Write-Host $c.Detail -ForegroundColor $script:Palette.Discret
+    }
+
     Write-Host ''
-    Write-Host '   APRES' -ForegroundColor $script:Palette.Titre
-    Write-Host '    12  Rapport de migration'
+    Write-Field 'Transfert' $capacite.RecommendedTransfer
+    Write-Field 'Schema' $capacite.RecommendedSchemaMethod
+}
+
+function Invoke-Fidelity {
+    <#
+        Le rapport dit ce que le moteur croit avoir fait. Ceci va voir.
+    #>
+    if (-not (Test-PlanLoaded)) { return }
+    Write-Title 'Fidelite a destination'
+
+    $echantillon = 0
+    if (Read-Flag 'Limiter a un echantillon (sinon : 100 % des elements)' $false) {
+        $echantillon = [int](Read-Text 'Nombre d elements' '50')
+    }
+
+    $resultat = Test-SPMigrationFidelity -SourceUrl $script:Plan.Source.Url `
+        -TargetUrl $script:Plan.Destination.Url -SampleSize $echantillon
+
     Write-Host ''
-    Write-Host '   SITE ENTIER  — un plan par bibliotheque, enchaines' -ForegroundColor $script:Palette.Titre
-    Write-Host '    13  Migrer un site — SIMULATION' -ForegroundColor $script:Palette.Ok
-    Write-Host '    14  Migrer un site — REEL (schema + toutes les bibliotheques)' -ForegroundColor $script:Palette.Attention
+    Write-Field 'Elements compares' "$($resultat.Compared)"
+    Write-Field 'Ecarts' "$($resultat.Errors)" $(if ($resultat.Errors) { $script:Palette.Erreur } else { $script:Palette.Ok })
+    Write-Field 'Reserves' "$($resultat.Warnings)" $script:Palette.Attention
+
+    if ($resultat.Findings.Count) {
+        Write-Host ''
+        $resultat.Findings | Select-Object -First 20 |
+            Format-Table Severity, Aspect, Item, Detail -AutoSize | Out-String -Width 160 | Write-Host
+    }
+
+    # Le perimetre NON controle s imprime toujours : une verification qui tait
+    # ses angles morts donne une confiance qu elle n a pas mesuree.
+    Write-Host '  Hors perimetre controle :' -ForegroundColor $script:Palette.Attention
+    foreach ($h in $resultat.Scope) { Write-Host "    · $h" -ForegroundColor $script:Palette.Discret }
+}
+
+function Write-Status {
+    <#
+        La barre d'etat repond a trois questions qu'on se pose avant chaque
+        touche : quel plan, a-t-il ete eprouve, et ou retrouver la trace si tout
+        s'arrete. Clear-Host efface le reste a chaque tour ; ces trois lignes
+        survivent.
+    #>
+    $t = $script:Teinte
+    $f = $script:Fin
+
+    $etatPlan, $couleurPlan = if (-not $script:Plan) { 'aucun plan charge', $t.Gris }
+    elseif ($script:PlanChecked) { "$($script:Plan.Name)  ·  pre-vol passe", $t.Bien }
+    else { "$($script:Plan.Name)  ·  pre-vol NON passe", $t.Alerte }
+
+    $etatId, $couleurId = if ($env:SPM_CLIENT_ID) { 'defini', $t.Bien } else { 'ABSENT — requis', $t.Danger }
+    $etatLot = if ($script:Batch.Count) { "$($script:Batch.Count) ligne(s)" } else { '—' }
+
+    Write-Host "  $($t.Doux)$('─' * 70)$f"
+    Write-Host "   $($t.Gris)plan$f     $couleurPlan$etatPlan$f"
+    Write-Host "   $($t.Gris)clientid$f $couleurId$etatId$f    $($t.Gris)lot csv$f $($t.Encre)$etatLot$f"
+    Write-Host "   $($t.Gris)journal$f  $($t.Gris)$script:SessionLog$f"
+    Write-Host "  $($t.Doux)$('─' * 70)$f"
+}
+
+function Clear-Screen {
+    <#
+        Clear-Host manipule le curseur, et leve « The handle is invalid » des
+        que la sortie est redirigee — dans un tube, un journal, une chaine
+        d integration. Le menu s arretait alors sur sa toute premiere ligne.
+        Effacer l ecran est un confort ; il ne doit pas conditionner le
+        fonctionnement.
+    #>
+    try { Clear-Host } catch { Write-Host '' }
+}
+
+function Show-Menu {
+    Clear-Screen
+    Write-Banner
+    Write-Status
+
+    # L'entree qui exige un plan le dit AVANT qu'on appuie : c'est la premiere
+    # cause d'echec au demarrage.
+    $sansPlan = -not $script:Plan
+    $manque = if ($sansPlan) { 'exige un plan' } else { '' }
+    $genre = { param($bloque, $defaut) if ($bloque) { 'bloque' } else { $defaut } }
+
+    Write-Section 'DEMARRER'
+    Write-Entry '1' 'Verifier les prerequis'
+    Write-Entry '2' 'Creer un plan' $(if ($sansPlan) { 'cinq questions, aucun fichier a ecrire' })
+    Write-Entry '3' 'Charger un plan' $(if ($sansPlan) { '← ou commencez ici' }) -Kind $(if ($sansPlan) { 'sur' } else { 'normal' })
+    Write-Entry '4' 'Charger un lot CSV'
+
+    Write-Section 'EPROUVER' 'aucune ecriture'
+    Write-Entry '5' 'Pre-vol : valider le plan courant' $manque -Kind (& $genre $sansPlan 'normal')
+    Write-Entry '6' 'Sonder la capacite du tenant' $manque -Kind (& $genre $sansPlan 'normal')
+    Write-Entry '7' 'Inventaire d un site'
+    Write-Entry '8' 'Migrer le contenu — SIMULATION' $manque -Kind (& $genre $sansPlan 'sur')
+
+    Write-Section 'EXECUTER' 'ecrit a destination'
+    Write-Entry '9' 'Copier le schema (avant le contenu)'
+    Write-Entry '10' 'Migrer le contenu — REEL' $manque -Kind (& $genre $sansPlan 'ecrit')
+    Write-Entry '11' 'Reprendre une migration interrompue' $manque -Kind (& $genre $sansPlan 'ecrit')
+    Write-Entry '12' 'Rejouer les permissions' -Kind 'ecrit'
+    Write-Entry '13' 'Executer le lot CSV' -Kind 'ecrit'
+
+    Write-Section 'SITE ENTIER' 'un plan par bibliotheque, enchaines'
+    Write-Entry '14' 'Migrer un site — SIMULATION' -Kind 'sur'
+    Write-Entry '15' 'Migrer un site — REEL' 'schema + toutes les bibliotheques' -Kind 'ecrit'
+
+    Write-Section 'APRES'
+    Write-Entry '16' 'Rapport de migration'
+    Write-Entry '17' 'Verifier la fidelite a destination' $manque -Kind (& $genre $sansPlan 'normal')
+
     Write-Host ''
-    Write-Host '     0  Quitter'
+    Write-Entry '0' 'Quitter' -Kind 'bloque'
     Write-Host ''
 }
 
@@ -838,19 +1167,22 @@ while ($continuer) {
 
     switch ($choix) {
         '1' { Invoke-Safely 'Prerequis' { Invoke-CheckPrerequisites } }
-        '2' { Invoke-Safely 'Chargement du plan' { Invoke-LoadPlan } }
-        '3' { Invoke-Safely 'Chargement du lot' { Invoke-LoadBatch } }
-        '4' { Invoke-Safely 'Pre-vol' { Invoke-ValidatePlan } }
-        '5' { Invoke-Safely 'Inventaire' { Invoke-Inventory } }
-        '6' { Invoke-Safely 'Copie du schema' { Invoke-CopyStructure } }
-        '7' { Invoke-Safely 'Simulation' { Invoke-Migrate -Simulation } }
-        '8' { Invoke-Safely 'Migration' { Invoke-Migrate } }
-        '9' { Invoke-Safely 'Reprise' { Invoke-Migrate -Resume } }
-        '10' { Invoke-Safely 'Permissions' { Invoke-CopyPermissions } }
-        '11' { Invoke-Safely 'Lot CSV' { Invoke-RunBatch } }
-        '12' { Invoke-Safely 'Rapport' { Invoke-Report } }
-        '13' { Invoke-Safely 'Simulation de site' { Invoke-MigrateSite -Simulation } }
-        '14' { Invoke-Safely 'Migration de site' { Invoke-MigrateSite } }
+        '2' { Invoke-Safely 'Creation du plan' { Invoke-CreatePlan } }
+        '3' { Invoke-Safely 'Chargement du plan' { Invoke-LoadPlan } }
+        '4' { Invoke-Safely 'Chargement du lot' { Invoke-LoadBatch } }
+        '5' { Invoke-Safely 'Pre-vol' { Invoke-ValidatePlan } }
+        '6' { Invoke-Safely 'Capacite du tenant' { Invoke-ProbeCapability } }
+        '7' { Invoke-Safely 'Inventaire' { Invoke-Inventory } }
+        '8' { Invoke-Safely 'Simulation' { Invoke-Migrate -Simulation } }
+        '9' { Invoke-Safely 'Copie du schema' { Invoke-CopyStructure } }
+        '10' { Invoke-Safely 'Migration' { Invoke-Migrate } }
+        '11' { Invoke-Safely 'Reprise' { Invoke-Migrate -Resume } }
+        '12' { Invoke-Safely 'Permissions' { Invoke-CopyPermissions } }
+        '13' { Invoke-Safely 'Lot CSV' { Invoke-RunBatch } }
+        '14' { Invoke-Safely 'Simulation de site' { Invoke-MigrateSite -Simulation } }
+        '15' { Invoke-Safely 'Migration de site' { Invoke-MigrateSite } }
+        '16' { Invoke-Safely 'Rapport' { Invoke-Report } }
+        '17' { Invoke-Safely 'Fidelite' { Invoke-Fidelity } }
         '0' { $continuer = $false }
         default {
             Write-Host ''

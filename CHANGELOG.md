@@ -3,6 +3,54 @@
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/).
 Versionnement sémantique.
 
+## [0.3.0]
+
+### Choisir plutôt que saisir
+
+Toutes les entrées du menu demandaient des URL au clavier, sans rien vérifier avant
+l'authentification. Une faute de frappe ne se découvrait qu'après la connexion, sous la forme d'un
+« zéro élément » — c'est-à-dire du symptôme le plus coûteux de ce projet, celui qui se lit comme un
+dossier vide.
+
+`Get-SPMSite` énumère les sites que le compte voit, avec de simples droits d'utilisateur : pas
+besoin d'être administrateur du locataire. Le menu en fait une liste numérotée. La saisie manuelle
+reste là — la recherche peut être indisponible sur un locataire, et l'outil ne doit pas devenir
+inutilisable pour autant.
+
+Le menu ne savait par ailleurs que **charger** un plan, alors qu'il construisait déjà des
+hashtables de plan pour le CSV. L'entrée « Créer un plan » pose cinq questions et valide par le même
+chemin que n'importe quel plan de fichier : un premier essai n'exige plus d'écrire un JSON à la main
+avant d'avoir rien vu fonctionner.
+
+Trois corrections d'usage qui, ensemble, changent la journée d'un opérateur :
+
+- le pré-vol en ligne — qui énumère toute la source — n'est plus rejoué au lancement quand il vient
+  de passer, et le menu **le dit**, sans quoi on croirait qu'il n'a pas eu lieu ;
+- les constats s'affichent en table triée par gravité, avec règle, chemin et **remède**, au lieu
+  d'un `Format-List` déroulant des blocs illisibles ;
+- la sonde de capacité et la vérification de fidélité sont accessibles depuis le menu, au lieu
+  d'exiger un appel de commande.
+
+### Le menu, refait
+
+Bannière au nom de l'outil avec sa version lue dans le manifeste — jamais recopiée : deux numéros
+qui divergent valent moins que pas de numéro du tout. Le cadre est calculé, pas aligné à la main.
+
+Les entrées sont regroupées par ce qu'elles engagent — **ÉPROUVER** (aucune écriture) et
+**EXÉCUTER** (écrit à destination) — et colorées en conséquence. Ce qui exige un plan le dit avant
+qu'on appuie, pas après.
+
+Les couleurs passent par des séquences ANSI quand l'hôte les rend, et se taisent si `NO_COLOR` est
+défini : la convention est respectée par les terminaux comme par les chaînes d'intégration, où un
+échappement non interprété transformerait le menu en soupe de caractères.
+
+Un défaut trouvé en éprouvant le rendu : `Clear-Host` lève « The handle is invalid » dès que la
+sortie est redirigée — dans un tube, un journal, une chaîne d'intégration. Le menu s'arrêtait sur sa
+toute première ligne. Effacer l'écran est un confort ; il ne doit pas conditionner le
+fonctionnement.
+
+289 tests (4 neufs), 0 échec.
+
 ## [0.2.0]
 
 ### Quarantaine, affichages, et des promesses qu'on peut tenir

@@ -1,6 +1,6 @@
 ﻿@{
     RootModule = 'SPMigrator.psm1'
-    ModuleVersion = '0.2.0'
+    ModuleVersion = '0.3.0'
     GUID = 'f2b6a4d1-9c3e-4a7b-8d52-1e0c7a9b4f36'
     Author = 'SPMigrator contributors'
     CompanyName = 'Community'
@@ -36,6 +36,7 @@ rapports qui bornent explicitement ce qu'ils n'ont pas mesure.
         'Copy-SPSiteSchema'
         'Copy-SPSiteStructure'
         'Get-SPMigrationReport'
+        'Get-SPMSite'
         'Invoke-SPMigration'
         'New-SPMigrationPlan'
         'New-SPSiteInventory'
@@ -67,6 +68,21 @@ rapports qui bornent explicitement ce qu'ils n'ont pas mesure.
             LicenseUri = 'https://github.com/HoussemMak/SPMigrator/blob/main/LICENSE'
             ProjectUri = 'https://github.com/HoussemMak/SPMigrator'
             ReleaseNotes = @'
+0.3.0 — choisir plutot que saisir
+
+- Get-SPMSite : enumere les sites visibles par le compte, avec de simples
+  droits d'utilisateur. Le menu propose une liste numerotee au lieu d'exiger
+  une URL au clavier -- une faute de frappe ne se decouvrait qu'apres
+  l'authentification, sous la forme d'un « zero element ».
+- Menu : entree « Creer un plan » (cinq questions, plus besoin d'ecrire un
+  JSON a la main avant d'avoir rien vu fonctionner), sonde de capacite et
+  verification de fidelite accessibles directement.
+- Le pre-vol en ligne n'est plus rejoue au lancement quand il vient de passer,
+  et le menu le DIT.
+- Constats de pre-vol en table triee par gravite, avec regle, chemin et remede.
+- Le menu survit a une sortie redirigee : Clear-Host levait « The handle is
+  invalid » et l'arretait sur sa premiere ligne.
+
 0.2.0 — ce que l'outil promettait, il le fait ; ce qu'il ne fait pas, il le dit
 
 RESERVE : la preservation de l'historique des versions n'a pas encore ete
