@@ -243,6 +243,7 @@ se traduire silencieusement par un historique perdu.
 | `New-SPMigrationPlan` | Charge et valide un plan JSON/YAML |
 | `Test-SPMigrationPlan` | Validation pré-vol, avec ou sans connexion (`-ProbeCapability`) |
 | `Test-SPMTenantCapability` | Ce que le tenant autorise : copie serveur, création de bibliothèque, modèle de site |
+| `Test-SPMigrationFidelity` | Compare la destination à la source après migration — dossiers compris |
 | `Invoke-SPMigration` | Exécute le plan (`-WhatIf`, `-Resume`, `-Incremental`) |
 | `New-SPSiteInventory` | Inventaire d'évaluation avant migration |
 | `Copy-SPSiteStructure` | Colonnes, types de contenu, listes, vues, navigation (`-Method Auto`) |

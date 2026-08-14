@@ -148,6 +148,11 @@
         # préservée. Écriture idempotente (SystemUpdate).
         applyMetadata = $true
 
+        # Compare la destination à la source en fin de migration. Le rapport dit
+        # ce que le moteur croit avoir fait ; cette passe dit ce qui s'y trouve.
+        # Coûteuse — elle relit tout — donc explicite, jamais implicite.
+        verify = $false
+
         # Repli téléchargement/téléversement si le travail de copie est refusé.
         # PERD L'HISTORIQUE DES VERSIONS : désactivé par défaut, pour que la
         # perte soit un choix et non une surprise.

@@ -517,6 +517,30 @@
             }
         }
 
+        # ----------------------------------------------- preuve de fidélité
+        # Le bilan qui suit dérive de l'état : il dit ce que le moteur croit
+        # avoir fait. Cette passe-ci va voir ce qui se trouve à destination.
+        $fidelite = $null
+        if ($Plan.Options.verify -and $srcConnection -and $destConnection -and -not $WhatIfPreference) {
+            try {
+                $fidelite = Test-SPMigrationFidelity -SourceUrl $Plan.Source.Url -TargetUrl $Plan.Destination.Url `
+                    -SourceConnection $srcConnection -DestinationConnection $destConnection
+
+                if (-not $fidelite.Ok) {
+                    Write-SPMLog -Level ERROR -Operation 'Migration' -Message (
+                        "Fidélité : $($fidelite.Errors) écart(s) mesuré(s) à destination sur " +
+                        "$($fidelite.Compared) élément(s) comparé(s). Le transfert a réussi ; la copie n'est pas conforme."
+                    )
+                }
+            }
+            catch {
+                Write-SPMLog -Level ERROR -Operation 'Migration' -Message (
+                    "Vérification de fidélité impossible : $(($_.Exception.Message -split [char]10)[0]). " +
+                    'Le résultat de la migration reste donc NON vérifié à destination.'
+                )
+            }
+        }
+
         # ------------------------------------- ce qui n'a PAS été migré
         # Un rapport qui ne liste que les réussites laisse croire à une copie
         # exhaustive. Ces exclusions sont volontaires et documentées : elles
@@ -638,6 +662,7 @@
             LabelsReapplied = $labelsApplied
             RecordsNotRestored = $recordsLost
             Permissions = $permissions
+            Fidelity = $fidelite
             NotMigrated = $nonMigre.ToArray()
             Aborted = $false
             Reason = $null

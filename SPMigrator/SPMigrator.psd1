@@ -1,6 +1,6 @@
 ﻿@{
     RootModule = 'SPMigrator.psm1'
-    ModuleVersion = '0.1.0'
+    ModuleVersion = '0.2.0'
     GUID = 'f2b6a4d1-9c3e-4a7b-8d52-1e0c7a9b4f36'
     Author = 'SPMigrator contributors'
     CompanyName = 'Community'
@@ -31,6 +31,7 @@ rapports exploitables (NDJSON + HTML).
         'Invoke-SPMigration'
         'New-SPMigrationPlan'
         'New-SPSiteInventory'
+        'Test-SPMigrationFidelity'
         'Test-SPMigrationPlan'
         'Test-SPMTenantCapability'
         # --- socle ---
@@ -58,6 +59,30 @@ rapports exploitables (NDJSON + HTML).
             LicenseUri = 'https://github.com/HoussemMak/SPMigrator/blob/main/LICENSE'
             ProjectUri = 'https://github.com/HoussemMak/SPMigrator'
             ReleaseNotes = @'
+0.2.0 — ce que l'outil promettait, il le fait ; ce qu'il ne fait pas, il le dit
+
+RESERVE : la preservation de l'historique des versions n'a pas encore ete
+verifiee contre un tenant. Test-SPMigrationFidelity est l'instrument qui la
+tranchera ; tant qu'il n'a pas tourne sur un bac a sable, cette version est un
+outil de pre-production.
+
+- Test-SPMigrationFidelity : compare la destination a la source, dossiers
+  compris, 100 % des elements par defaut, elements surnumeraires rapportes.
+  Le verdict borne explicitement le perimetre NON controle.
+- Test-SPMTenantCapability : mesure ce que le tenant autorise (copie serveur,
+  creation de bibliotheque, modele de site) au lieu de le deviner.
+- Permissions branchees au moteur : homologue designe par son dossier
+  transpose, heritage rompu comme a la source, surplus de droit rapporte.
+- Retention et moderation : comptees au pre-vol et bloquantes, reappliquees
+  apres copie ; le statut d'enregistrement est declare non restaurable.
+- Reglages de bibliotheque : les sept, poses meme a faux, puis relus.
+- Inventaire : perimetre corrige (racine reelle de la bibliotheque).
+- Resilience : Retry-After du serveur respecte, jeton expire repare et rejoue.
+- Rapport : « non mesure » au lieu de 0, bandeau de reserves, unites soumises
+  comptees a part.
+- Suite d'integration executable, ignoree sans bac a sable, avec travail CI
+  dedie et plancher de couverture.
+
 0.1.0
 - Moteur de transfert serveur-à-serveur (Copy-PnPFolder / Copy-PnPFile)
 - Résilience au throttling : HTTP 429/503/504, respect de Retry-After, backoff + jitter

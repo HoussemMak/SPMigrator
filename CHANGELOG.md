@@ -3,6 +3,30 @@
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/).
 Versionnement sémantique.
 
+## [0.2.0]
+
+### La preuve de fidélité entre dans le module
+
+La seule comparaison réelle entre source et destination vivait dans un script hors module, et
+présentait trois trous qui lui retiraient l'essentiel de sa valeur : elle n'échantillonnait que cinq
+éléments par bibliothèque, ne contrôlait **que des fichiers** — jamais les dossiers, alors que leur
+ré-estampille est le défaut le plus courant — et ne parcourait jamais la destination, donc ne voyait
+aucun élément surnuméraire. Elle concluait pourtant « FIDELITE CONFIRMEE ».
+
+`Test-SPMigrationFidelity` reprend la comparaison dans le module : 100 % des éléments par défaut,
+l'échantillonnage devenant une option explicite ; dossiers inclus ; éléments présents à destination
+et absents de la source rapportés — c'est ainsi que 63 éléments source étaient devenus 180 sans
+qu'aucun contrôle ne s'en aperçoive.
+
+Le verdict ne dit jamais « fidélité confirmée ». Il dit « aucun écart détecté **sur le périmètre
+contrôlé** », suivi de l'impression systématique de ce qui n'a **pas** été contrôlé. Zéro
+comparaison n'est pas un succès mais une absence de mesure, et « Versions OK (1) » est annoté
+comme ne prouvant rien — un fichier sans historique ne peut pas en perdre.
+
+Appelée en fin de `Invoke-SPMigration` quand `options.verify` est vrai.
+
+275 tests (8 neufs), 0 échec, couverture 59,3 %.
+
 ## [Non publié]
 
 ### Les permissions, branchées — et d'abord rendues sûres

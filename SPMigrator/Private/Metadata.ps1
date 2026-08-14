@@ -99,6 +99,53 @@ function Get-SPMCopyableField {
     return $keep
 }
 
+function Get-SPMFieldValue {
+    <#
+    .SYNOPSIS
+        Lit un champ d'un élément de liste, ou $null s'il est absent.
+
+    .DESCRIPTION
+        Le mode strict fait échouer la lecture d'une clé absente. Un champ
+        absent est pourtant un cas NORMAL de comparaison — il ne doit pas
+        interrompre la vérification de tous les autres.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Item, [Parameter(Mandatory)][string]$Name)
+
+    if (-not $Item.PSObject.Properties['FieldValues']) { return $null }
+    $valeurs = $Item.FieldValues
+    if ($null -eq $valeurs) { return $null }
+    if ($valeurs -is [System.Collections.IDictionary] -and -not $valeurs.Contains($Name)) { return $null }
+    try { return $valeurs[$Name] } catch { return $null }
+}
+
+function Format-SPMFieldForCompare {
+    <#
+    .SYNOPSIS
+        Rend un champ comparable de part et d'autre d'une migration.
+
+    .DESCRIPTION
+        Deux pièges, mesurés l'un et l'autre : une date lue de deux tenants
+        diffère par son fuseau et par ses secondes, sans qu'aucune information
+        n'ait été perdue ; un principal se présente tantôt comme un objet,
+        tantôt comme une chaîne. Comparer les formes brutes produisait des
+        écarts qui n'en étaient pas — et un rapport qui crie au loup finit par
+        n'être plus lu.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowNull()]$Value)
+
+    if ($null -eq $Value) { return '' }
+    if ($Value -is [datetime]) { return ([datetime]$Value).ToUniversalTime().ToString('yyyy-MM-dd HH:mm') }
+
+    $props = $Value.PSObject.Properties
+    if ($props -and $props['Email'] -and $Value.Email) { return "$($Value.Email)" }
+    if ($props -and $props['LookupValue'] -and $Value.LookupValue) { return "$($Value.LookupValue)" }
+
+    return "$Value"
+}
+
 function Get-SPMItemForPath {
     <#
     .SYNOPSIS
